@@ -5,7 +5,7 @@ import { fileURLToPath } from "url";
 import fs from "fs/promises";
 import { existsSync } from "fs";
 import { v4 as uuid4 } from "uuid";
-import { includesRuns, logHistory, readData, sameZones, updateData } from "./helpers.js";
+import { includesRuns, logHistory, readData, updateData } from "./helpers.js";
 import { checkFrom, dueStart } from "./schedule.js";
 import { savePath } from "./constants.js";
 import dotenv from "dotenv";
@@ -156,15 +156,10 @@ app.get("/api/history", guard(async (req, res) => {
 app.post("/api/history/create", guard(async (req, res) => {
   const { zones, event, reason } = req.body;
 
-  // The controller only reports a stop for a run it had. More stops for these zones than it
-  // had runs before means it got the scheduled one too, so that is not sent again.
-  if (event === "Stopped") {
-    const count = (list) => list.filter((task) => sameZones(task.zones, zones)).length;
-    for (const run of waiting.values()) {
-      if (!run.sentAt || !count(run.tasks)) continue;
-      run.stopped.push({ zones });
-      if (count(run.stopped) > count(run.before)) run.arrived = true;
-    }
+  // Stop on the controller clears everything it has. A run that may have been part of that
+  // is never sent again. "Completed" says nothing about later runs, so it is ignored.
+  if (event === "Stopped" && reason === "Manual") {
+    for (const run of waiting.values()) run.stopped = Boolean(run.sentAt);
   }
 
   const newHistory = await logHistory(zones, event, reason);
@@ -303,6 +298,10 @@ loop("schedules", 5000, async () => {
         drop("changed, turned off or already run");
         continue;
       }
+      if (run.stopped) {
+        drop("stopped on the controller");
+        continue;
+      }
       if (run.sentAt && Date.now() - run.sentAt >= (run.tasks[0]?.runTime ?? 0) * 60000) {
         drop("sent, but may have finished unseen");
         continue;
@@ -311,7 +310,6 @@ loop("schedules", 5000, async () => {
       // Always the steps as they are saved now, even when sending again
       run.before = current;
       run.tasks = tasks;
-      run.stopped = [];
       run.sentAt = Date.now();
       try {
         await addTasks(run.tasks);

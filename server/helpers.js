@@ -37,13 +37,9 @@ export function logHistory(zones, event, reason, timestamp = undefined) {
   });
 }
 
-const zoneKey = (zones) => String([...(zones ?? [])].sort((a, b) => a - b));
-
-export const sameZones = (a, b) => zoneKey(a) === zoneKey(b);
-
 // Whether every wanted run is among the tasks, counting repeats
 export function includesRuns(tasks, wanted) {
-  const key = ({ zones, runTime }) => `${zoneKey(zones)}:${runTime}`;
+  const key = ({ zones, runTime }) => `${[...zones].sort((a, b) => a - b)}:${runTime}`;
   const left = tasks.map(key);
 
   return wanted.every((run) => {
