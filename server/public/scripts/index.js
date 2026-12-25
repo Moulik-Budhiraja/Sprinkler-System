@@ -136,7 +136,7 @@ function renderTasks(tasks) {
 
 function refreshTasks() {
   fetch("/api/tasks")
-    .then((r) => r.json())
+    .then((r) => (r.ok ? r.json() : Promise.reject(new Error(r.status))))
     .then((data) => {
       lastTasks = data.tasks || [];
       const sysDot = document.getElementById("sysDot");

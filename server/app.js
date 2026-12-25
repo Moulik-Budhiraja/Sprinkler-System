@@ -5,7 +5,7 @@ import { fileURLToPath } from "url";
 import fs from "fs/promises";
 import { existsSync } from "fs";
 import { v4 as uuid4 } from "uuid";
-import { logHistory } from "./helpers.js";
+import { logHistory, saveData } from "./helpers.js";
 import { savePath } from "./constants.js";
 import dotenv from "dotenv";
 dotenv.config();
@@ -17,6 +17,60 @@ const app = express();
 const port = process.env.PORT || 5000;
 
 const microcontrollerHost = `http://${process.env.MICROCONTROLLER_HOST}`;
+
+const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Every controller call goes through here: always bounded, never left hanging.
+// Only reads are retried, since a write may have landed even if its reply was lost.
+async function controller(path, init = {}) {
+  const attempts = init.method ? 1 : 3;
+
+  for (let attempt = 1; ; attempt++) {
+    try {
+      const response = await fetch(microcontrollerHost + path, {
+        ...init,
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok && response.status !== 404) throw new Error(`controller replied ${response.status}`);
+      return await response.json();
+    } catch (err) {
+      if (attempt >= attempts) throw err;
+      await wait(1000);
+    }
+  }
+}
+
+async function getTasks() {
+  const data = await controller("/tasks");
+  if (!Array.isArray(data?.tasks)) throw new Error("controller sent no task list");
+  return data.tasks;
+}
+
+const addTasks = (tasks) =>
+  controller("/tasks/add", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ tasks }),
+  });
+
+const deleteTask = (id) =>
+  controller(`/tasks/delete?id=${id}`, { method: "DELETE" });
+
+// Express 4 does not catch rejected async handlers
+const guard = (handler) => (req, res, next) =>
+  handler(req, res, next).catch(next);
+
+// Runs fn forever, one at a time, and survives failures
+async function loop(name, ms, fn) {
+  for (;;) {
+    try {
+      await fn();
+    } catch (err) {
+      console.error(new Date().toISOString(), name, err.message, err.cause?.code ?? "");
+    }
+    await wait(ms);
+  }
+}
 
 if (existsSync(savePath)) {
   console.log("Data file exists");
@@ -36,11 +90,6 @@ app.use(bodyParser.json());
 
 app.set("view engine", "ejs");
 
-app.use((err, req, res, next) => {
-  console.error(err.stack);
-  res.status(500).send("Something broke!");
-});
-
 app.get("/", (req, res) => {
   res.render("index");
 });
@@ -57,12 +106,12 @@ app.get("/edit-schedule", (req, res) => {
   res.render("edit-schedule");
 });
 
-app.get("/api/schedules", async (req, res) => {
+app.get("/api/schedules", guard(async (req, res) => {
   const data = await fs.readFile(savePath, "utf8");
   res.json(JSON.parse(data).schedules);
-});
+}));
 
-app.post("/api/schedules/create", async (req, res) => {
+app.post("/api/schedules/create", guard(async (req, res) => {
   const data = await fs.readFile(savePath, "utf8");
 
   const newSchedule = {
@@ -84,12 +133,12 @@ app.post("/api/schedules/create", async (req, res) => {
 
   // Write to file
 
-  await fs.writeFile(savePath, JSON.stringify(newData), "utf8");
+  await saveData(newData);
 
   res.json(newSchedule);
-});
+}));
 
-app.put("/api/schedules/update", async (req, res) => {
+app.put("/api/schedules/update", guard(async (req, res) => {
   const data = await fs.readFile(savePath, "utf8");
 
   const newData = {
@@ -109,33 +158,33 @@ app.put("/api/schedules/update", async (req, res) => {
 
   // Write to file
 
-  await fs.writeFile(savePath, JSON.stringify(newData), "utf8");
+  await saveData(newData);
 
   res.json(newData.schedules[req.body.id]);
-});
+}));
 
-app.delete("/api/schedules/delete", async (req, res) => {
+app.delete("/api/schedules/delete", guard(async (req, res) => {
   const data = await fs.readFile(savePath, "utf8");
 
   const newData = JSON.parse(data);
   delete newData.schedules[req.body.id];
 
   // Write to file
-  await fs.writeFile(savePath, JSON.stringify(newData), "utf8");
+  await saveData(newData);
 
   res.json({ success: true });
-});
+}));
 
-app.get("/api/history", async (req, res) => {
+app.get("/api/history", guard(async (req, res) => {
   const data = await fs.readFile(savePath, "utf8");
 
   const limit = req.query.limit || 50;
   const history = JSON.parse(data).history.slice(0, limit);
 
   res.json(history);
-});
+}));
 
-app.post("/api/history/create", async (req, res) => {
+app.post("/api/history/create", guard(async (req, res) => {
   const newHistory = await logHistory(
     req.body.zones,
     req.body.event,
@@ -143,128 +192,65 @@ app.post("/api/history/create", async (req, res) => {
   );
 
   res.json(newHistory);
-});
+}));
 
-app.get("/api/tasks", async (req, res) => {
-  const response = await fetch(microcontrollerHost + "/tasks");
-  const data = await response.json();
+app.get("/api/tasks", guard(async (req, res) => {
+  res.json({ tasks: await getTasks() });
+}));
 
-  res.json(data);
-});
-
-app.post("/api/tasks/create", async (req, res) => {
+app.post("/api/tasks/create", guard(async (req, res) => {
   console.log(req.body);
 
-  const response = await fetch(microcontrollerHost + "/tasks/add", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      tasks: [
-        {
-          zones: req.body.zones,
-          runTime: req.body.runTime,
-        },
-      ],
-    }),
-  });
-
-  const data = await response.json();
+  const data = await addTasks([
+    { zones: req.body.zones, runTime: req.body.runTime },
+  ]);
 
   await logHistory(req.body.zones, "Started", "Remote");
 
   res.json(data);
-});
+}));
 
-app.delete("/api/tasks/delete", async (req, res) => {
-  const response1 = await fetch(microcontrollerHost + `/tasks`);
-  const data1 = await response1.json();
+app.delete("/api/tasks/delete", guard(async (req, res) => {
+  const task = (await getTasks()).find((t) => t.id === req.body.id);
+  const data2 = await deleteTask(req.body.id);
 
-  const task = data1.tasks.find((t) => t.id === req.body.id);
-
-  const response2 = await fetch(
-    microcontrollerHost + `/tasks/delete?id=${req.body.id}`,
-    {
-      method: "DELETE",
-    }
-  );
-
-  const data2 = await response2.json();
-
-  await logHistory(task.zones, "Stopped", "Remote");
+  if (task) await logHistory(task.zones, "Stopped", "Remote");
 
   res.json(data2);
-});
+}));
 
 let activeZones = [];
 
-setInterval(async () => {
-  const response = await fetch(microcontrollerHost + "/tasks");
-  const data = await response.json();
-
-  const zoneSet = new Set();
-
-  for (const task of data.tasks) {
-    for (const zone of task.zones) {
-      zoneSet.add(zone);
-    }
-  }
-
-  activeZones = [...zoneSet];
-}, 10000);
-
-app.get("/api/zones", async (req, res) => {
-  res.json(activeZones);
+loop("poll", 10000, async () => {
+  const tasks = await getTasks();
+  activeZones = [...new Set(tasks.flatMap((task) => task.zones))];
 });
 
-app.post("/api/zones", async (req, res) => {
+app.get("/api/zones", guard(async (req, res) => {
+  res.json(activeZones);
+}));
+
+app.post("/api/zones", guard(async (req, res) => {
   // Body will include 1 zone and on/off
   // If off, get all tasks on the microcontroller and remove the zone from each task, if there is a task with only 1 zone, delete it
   // If a task is already running, readd the task with only the time remaining
   // If on, add a task with the zone and 15 minutes
-
-  const response = await fetch(microcontrollerHost + "/tasks");
-  const data = await response.json();
 
   const zone = req.body.zone;
   const on = req.body.on;
 
   console.log(req.body);
 
-  const tasks = data.tasks;
-
-  const newTasks = [];
+  const tasks = await getTasks();
 
   if (on) {
-    const response = await fetch(microcontrollerHost + "/tasks/add", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        tasks: [
-          {
-            zones: [zone],
-            runTime: 15,
-          },
-        ],
-      }),
-    });
+    await addTasks([{ zones: [zone], runTime: 15 }]);
 
     console.log(await logHistory([zone], "Started", "Home Assistant"));
   } else {
     // Delete all tasks
     for (const task of tasks.reverse()) {
-      const response = await fetch(
-        microcontrollerHost + `/tasks/delete?id=${task.id}`,
-        {
-          method: "DELETE",
-          headers: {
-            "Content-Type": "application/json",
-          },
-        }
-      );
+      await deleteTask(task.id);
     }
 
     // Remove zone from all tasks
@@ -282,20 +268,8 @@ app.post("/api/zones", async (req, res) => {
           newRunTime = task.runTime;
         }
 
-        const response = await fetch(microcontrollerHost + "/tasks/add", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            tasks: [
-              {
-                zones,
-                runTime: newRunTime,
-              },
-            ],
-          }),
-        });
+        // Zero or negative would wrap to weeks on the controller
+        if (newRunTime > 0) await addTasks([{ zones, runTime: newRunTime }]);
       }
     }
 
@@ -303,9 +277,9 @@ app.post("/api/zones", async (req, res) => {
   }
 
   res.json({ success: true });
-});
+}));
 
-setInterval(async () => {
+loop("schedules", 5000, async () => {
   // Check if any schedules need to run
 
   const data = JSON.parse(await fs.readFile(savePath, "utf8"));
@@ -329,32 +303,23 @@ setInterval(async () => {
     ) {
       console.log("Running schedule", schedule.name);
 
-      // Run schedule
+      // Throws if the controller is unreachable, so the next pass tries again
+      const before = new Set((await getTasks()).map((task) => task.id));
 
-      const response = await fetch(microcontrollerHost + "/tasks/add", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          tasks: schedule.tasks,
-        }),
-      });
+      // Claim this run first, so a crash or lost reply can never water twice
+      schedule.lastRun = Math.floor(Date.now() / 1000);
+      await saveData(data);
 
-      const newData = {
-        ...data,
-        schedules: {
-          ...data.schedules,
-          [id]: {
-            ...data.schedules[id],
-            lastRun: Math.floor(Date.now() / 1000),
-          },
-        },
-      };
-
-      // Write to file
-
-      await fs.writeFile(savePath, JSON.stringify(newData), "utf8");
+      for (let attempt = 1; ; attempt++) {
+        try {
+          await addTasks(schedule.tasks);
+          break;
+        } catch (err) {
+          // Reply lost: ask the controller whether the tasks arrived anyway
+          if ((await getTasks()).some((task) => !before.has(task.id))) break;
+          if (attempt >= 3) throw err;
+        }
+      }
 
       let timestamp = Math.floor(Date.now() / 1000);
 
@@ -366,8 +331,16 @@ setInterval(async () => {
       }
     }
   }
-}, 5000);
+});
 
-app.listen(port, () => {
+app.use((err, req, res, next) => {
+  console.error(err.stack);
+  res.status(502).json({ error: err.message });
+});
+
+const server = app.listen(port, () => {
   console.log(`Sprinkler Webserver listening on port ${port}`);
 });
+
+// Home Assistant polls every 5 s, the same as Node's default idle limit
+server.keepAliveTimeout = 65000;
