@@ -141,17 +141,27 @@ function renderControl() {
         : `Start ${lower(zoneName(picked))}`;
 
   $("next").hidden = !queued.length;
-  $("queue").replaceChildren(
-    ...queued.map((task) => {
-      const row = el("li");
-      const remove = el("button", "link", "Remove");
-      remove.disabled = state.busy;
-      remove.setAttribute("aria-label", `Remove ${lower(zoneName(task.zones))}`);
-      remove.addEventListener("click", () => removeTasks([task]));
-      row.append(el("span", "queue__zone", zoneName(task.zones)), el("span", "muted", `${task.runTime} min`), remove);
-      return row;
-    })
-  );
+  renderQueue(queued);
+}
+
+// Rows are only rebuilt when the queue changes, so Remove keeps keyboard focus
+let queueShown = "";
+function renderQueue(queued) {
+  const key = JSON.stringify(queued);
+  if (key !== queueShown) {
+    queueShown = key;
+    $("queue").replaceChildren(
+      ...queued.map((task) => {
+        const row = el("li");
+        const remove = el("button", "link", "Remove");
+        remove.setAttribute("aria-label", `Remove ${lower(zoneName(task.zones))}`);
+        remove.addEventListener("click", () => removeTasks([task]));
+        row.append(el("span", "queue__zone", zoneName(task.zones)), el("span", "muted", `${task.runTime} min`), remove);
+        return row;
+      })
+    );
+  }
+  for (const button of $("queue").querySelectorAll("button")) button.disabled = state.busy;
 }
 
 // Unchanged text stays put, so screen readers only announce real changes

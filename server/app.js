@@ -5,7 +5,7 @@ import { fileURLToPath } from "url";
 import fs from "fs/promises";
 import { existsSync } from "fs";
 import { v4 as uuid4 } from "uuid";
-import { logHistory, saveData } from "./helpers.js";
+import { includesRuns, logHistory, readData, updateData } from "./helpers.js";
 import { savePath } from "./constants.js";
 import dotenv from "dotenv";
 dotenv.config();
@@ -96,13 +96,10 @@ app.get(["/", "/quick-task", "/create-schedule", "/edit-schedule"], (req, res) =
 });
 
 app.get("/api/schedules", guard(async (req, res) => {
-  const data = await fs.readFile(savePath, "utf8");
-  res.json(JSON.parse(data).schedules);
+  res.json((await readData()).schedules);
 }));
 
 app.post("/api/schedules/create", guard(async (req, res) => {
-  const data = await fs.readFile(savePath, "utf8");
-
   const newSchedule = {
     name: req.body.name,
     days: req.body.days,
@@ -112,63 +109,35 @@ app.post("/api/schedules/create", guard(async (req, res) => {
     tasks: req.body.tasks,
   };
 
-  const newData = {
-    ...JSON.parse(data),
-    schedules: {
-      ...JSON.parse(data).schedules,
-      [uuid4()]: newSchedule,
-    },
-  };
-
-  // Write to file
-
-  await saveData(newData);
+  await updateData((data) => {
+    data.schedules[uuid4()] = newSchedule;
+  });
 
   res.json(newSchedule);
 }));
 
 app.put("/api/schedules/update", guard(async (req, res) => {
-  const data = await fs.readFile(savePath, "utf8");
+  const { id, name, days, startTime, tasks, enabled } = req.body;
 
-  const newData = {
-    ...JSON.parse(data),
-    schedules: {
-      ...JSON.parse(data).schedules,
-      [req.body.id]: {
-        ...JSON.parse(data).schedules[req.body.id],
-        name: req.body.name,
-        days: req.body.days,
-        startTime: req.body.startTime,
-        tasks: req.body.tasks,
-        enabled: req.body.enabled,
-      },
-    },
-  };
+  const schedule = await updateData((data) => {
+    data.schedules[id] = { ...data.schedules[id], name, days, startTime, tasks, enabled };
+    return data.schedules[id];
+  });
 
-  // Write to file
-
-  await saveData(newData);
-
-  res.json(newData.schedules[req.body.id]);
+  res.json(schedule);
 }));
 
 app.delete("/api/schedules/delete", guard(async (req, res) => {
-  const data = await fs.readFile(savePath, "utf8");
-
-  const newData = JSON.parse(data);
-  delete newData.schedules[req.body.id];
-
-  // Write to file
-  await saveData(newData);
+  await updateData((data) => {
+    delete data.schedules[req.body.id];
+  });
 
   res.json({ success: true });
 }));
 
 app.get("/api/history", guard(async (req, res) => {
-  const data = await fs.readFile(savePath, "utf8");
-
   const limit = req.query.limit || 50;
-  const history = JSON.parse(data).history.slice(0, limit);
+  const history = (await readData()).history.slice(0, limit);
 
   res.json(history);
 }));
@@ -268,56 +237,60 @@ app.post("/api/zones", guard(async (req, res) => {
   res.json({ success: true });
 }));
 
+function isDue(schedule) {
+  const now = new Date();
+  const time = `${now.getHours().toString().padStart(2, "0")}:${now
+    .getMinutes()
+    .toString()
+    .padStart(2, "0")}`;
+
+  return Boolean(
+    schedule?.enabled &&
+      schedule.days.includes(now.getDay()) &&
+      schedule.startTime === time &&
+      schedule.lastRun + 60 < Math.floor(now / 1000)
+  );
+}
+
 loop("schedules", 5000, async () => {
-  // Check if any schedules need to run
+  const { schedules } = await readData();
 
-  const data = JSON.parse(await fs.readFile(savePath, "utf8"));
+  for (const [id, { name }] of Object.entries(schedules)) {
+    if (!isDue(schedules[id])) continue;
+    console.log("Running schedule", name);
 
-  const schedules = data.schedules;
+    // Throws if the controller is unreachable, so the next pass tries again
+    const before = new Set((await getTasks()).map((task) => task.id));
 
-  for (const [id, schedule] of Object.entries(schedules)) {
-    const now = new Date();
-    const day = now.getDay();
-    const hour = now.getHours();
-    const minute = now.getMinutes();
-
-    if (
-      schedule.enabled &&
-      schedule.days.includes(day) &&
-      schedule.startTime ===
-        `${hour.toString().padStart(2, "0")}:${minute
-          .toString()
-          .padStart(2, "0")}` &&
-      schedule.lastRun + 60 < Math.floor(Date.now() / 1000)
-    ) {
-      console.log("Running schedule", schedule.name);
-
-      // Throws if the controller is unreachable, so the next pass tries again
-      const before = new Set((await getTasks()).map((task) => task.id));
-
-      // Claim this run first, so a crash or lost reply can never water twice
+    // Claim this run first, so a crash or lost reply can never water twice.
+    // It may have been edited, turned off or deleted while the controller replied.
+    const tasks = await updateData((data) => {
+      const schedule = data.schedules[id];
+      if (!isDue(schedule)) return null;
       schedule.lastRun = Math.floor(Date.now() / 1000);
-      await saveData(data);
+      return schedule.tasks;
+    });
+    if (!tasks) continue;
 
-      for (let attempt = 1; ; attempt++) {
-        try {
-          await addTasks(schedule.tasks);
-          break;
-        } catch (err) {
-          // Reply lost: ask the controller whether the tasks arrived anyway
-          if ((await getTasks()).some((task) => !before.has(task.id))) break;
-          if (attempt >= 3) throw err;
-        }
+    for (let attempt = 1; ; attempt++) {
+      try {
+        await addTasks(tasks);
+        break;
+      } catch (err) {
+        // Reply lost: ask the controller whether these runs arrived anyway
+        const added = (await getTasks()).filter((task) => !before.has(task.id));
+        if (includesRuns(added, tasks)) break;
+        if (attempt >= 3) throw err;
       }
+    }
 
-      let timestamp = Math.floor(Date.now() / 1000);
+    let timestamp = Math.floor(Date.now() / 1000);
 
-      for (const task of schedule.tasks) {
-        console.log(
-          await logHistory(task.zones, "Started", "Schedule", timestamp)
-        );
-        timestamp += task.runTime * 60;
-      }
+    for (const task of tasks) {
+      console.log(
+        await logHistory(task.zones, "Started", "Schedule", timestamp)
+      );
+      timestamp += task.runTime * 60;
     }
   }
 });
