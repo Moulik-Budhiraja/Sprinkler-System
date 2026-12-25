@@ -31,14 +31,19 @@ export function logHistory(zones, event, reason, timestamp = undefined) {
   };
 
   return updateData((data) => {
-    data.history = [newHistory, ...data.history.slice(0, 249)];
+    // Newest first, even when a start is only confirmed after its stop
+    data.history = [newHistory, ...data.history.slice(0, 249)].sort((a, b) => b.timestamp - a.timestamp);
     return newHistory;
   });
 }
 
+const zoneKey = (zones) => String([...(zones ?? [])].sort((a, b) => a - b));
+
+export const sameZones = (a, b) => zoneKey(a) === zoneKey(b);
+
 // Whether every wanted run is among the tasks, counting repeats
 export function includesRuns(tasks, wanted) {
-  const key = ({ zones, runTime }) => `${[...zones].sort((a, b) => a - b)}:${runTime}`;
+  const key = ({ zones, runTime }) => `${zoneKey(zones)}:${runTime}`;
   const left = tasks.map(key);
 
   return wanted.every((run) => {

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { includesRuns, logHistory, readData, updateData } from "../helpers.js";
+import { includesRuns, logHistory, readData, sameZones, updateData } from "../helpers.js";
 
 // The data file path is relative, so work in a throwaway folder
 process.chdir(await fs.mkdtemp(path.join(os.tmpdir(), "sprinklers-")));
@@ -45,4 +45,18 @@ test("only the submitted runs count as having arrived", () => {
   assert.equal(includesRuns([other, { zones: [2, 1], runTime: 15 }], wanted), false);
   assert.equal(includesRuns([other, { zones: [2, 1], runTime: 15 }, { zones: [5], runTime: 35 }], wanted), true);
   assert.equal(includesRuns([{ zones: [5], runTime: 35 }], [wanted[1], wanted[1]]), false);
+});
+
+test("zones match in any order", () => {
+  assert.equal(sameZones([2, 1], [1, 2]), true);
+  assert.equal(sameZones([1], [1, 2]), false);
+  assert.equal(sameZones([1], undefined), false);
+});
+
+test("history stays newest first when a start is logged after its stop", async () => {
+  const later = Math.floor(Date.now() / 1000) + 5000;
+  await logHistory([4], "Stopped", "Manual", later + 60);
+  await logHistory([4], "Started", "Schedule", later);
+  const [first, second] = (await readData()).history;
+  assert.deepEqual([first.event, second.event], ["Stopped", "Started"]);
 });

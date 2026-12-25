@@ -5,7 +5,7 @@ import { fileURLToPath } from "url";
 import fs from "fs/promises";
 import { existsSync } from "fs";
 import { v4 as uuid4 } from "uuid";
-import { includesRuns, logHistory, readData, updateData } from "./helpers.js";
+import { includesRuns, logHistory, readData, sameZones, updateData } from "./helpers.js";
 import { checkFrom, dueStart } from "./schedule.js";
 import { savePath } from "./constants.js";
 import dotenv from "dotenv";
@@ -154,11 +154,16 @@ app.get("/api/history", guard(async (req, res) => {
 }));
 
 app.post("/api/history/create", guard(async (req, res) => {
-  const newHistory = await logHistory(
-    req.body.zones,
-    req.body.event,
-    req.body.reason
-  );
+  const { zones, event, reason } = req.body;
+
+  // The controller only reports a stop for a run it had, so that run is not sent again
+  if (event === "Stopped") {
+    for (const run of waiting.values()) {
+      if (run.sentAt && run.tasks.some((task) => sameZones(task.zones, zones))) run.arrived = true;
+    }
+  }
+
+  const newHistory = await logHistory(zones, event, reason);
 
   res.json(newHistory);
 }));
@@ -313,7 +318,7 @@ loop("schedules", 5000, async () => {
     }
 
     waiting.delete(id);
-    let timestamp = Math.floor(Date.now() / 1000);
+    let timestamp = Math.floor(run.sentAt / 1000);
 
     for (const task of run.tasks) {
       console.log(
