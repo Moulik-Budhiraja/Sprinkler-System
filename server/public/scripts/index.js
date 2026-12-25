@@ -523,7 +523,7 @@ function route() {
   if (location.pathname === "/create-schedule") return openEditor(null, null);
   if (location.pathname === "/edit-schedule") {
     const id = new URLSearchParams(location.search).get("id");
-    if (state.schedulesFresh && state.schedules[id]) return openEditor(id, state.schedules[id]);
+    if (state.schedulesFresh && Object.hasOwn(state.schedules, id)) return openEditor(id, state.schedules[id]);
   }
   closeEditor();
 }

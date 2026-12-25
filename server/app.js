@@ -130,8 +130,8 @@ app.post("/api/schedules/create", guard(async (req, res) => {
 // Only changes the fields that are sent, so two people's changes do not undo each other
 app.put("/api/schedules/update", guard(async (req, res) => {
   const schedule = await updateData((data) => {
+    if (!Object.hasOwn(data.schedules, req.body.id)) return null;
     const found = data.schedules[req.body.id];
-    if (!found) return null;
     for (const field of ["name", "days", "startTime", "tasks", "enabled"]) {
       if (field in req.body) found[field] = req.body[field];
     }
