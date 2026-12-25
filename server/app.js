@@ -237,8 +237,7 @@ app.post("/api/zones", guard(async (req, res) => {
   res.json({ success: true });
 }));
 
-function isDue(schedule) {
-  const now = new Date();
+function isDue(schedule, now) {
   const time = `${now.getHours().toString().padStart(2, "0")}:${now
     .getMinutes()
     .toString()
@@ -253,10 +252,13 @@ function isDue(schedule) {
 }
 
 loop("schedules", 5000, async () => {
+  // One moment for the whole pass, so a slow reply that runs into the next minute
+  // cannot make a schedule miss its start
+  const now = new Date();
   const { schedules } = await readData();
 
   for (const [id, { name }] of Object.entries(schedules)) {
-    if (!isDue(schedules[id])) continue;
+    if (!isDue(schedules[id], now)) continue;
     console.log("Running schedule", name);
 
     // Throws if the controller is unreachable, so the next pass tries again
@@ -266,7 +268,7 @@ loop("schedules", 5000, async () => {
     // It may have been edited, turned off or deleted while the controller replied.
     const tasks = await updateData((data) => {
       const schedule = data.schedules[id];
-      if (!isDue(schedule)) return null;
+      if (!isDue(schedule, now)) return null;
       schedule.lastRun = Math.floor(Date.now() / 1000);
       return schedule.tasks;
     });

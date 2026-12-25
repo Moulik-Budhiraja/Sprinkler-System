@@ -333,7 +333,22 @@ $("more").addEventListener("click", () => {
 
 /* ---------------------------------------------------------------- editor */
 
-let editing = null; // { id, enabled, steps }
+let editing = null; // { id, enabled, steps }, a new object each time the editor opens
+
+// A slow save may finish after the editor was closed or moved on to another schedule
+async function finish(work, failure) {
+  const session = editing;
+  setSaving(true);
+  try {
+    await work();
+    await refreshSchedules();
+    if (editing === session) navigate("/");
+  } catch (error) {
+    console.error(error);
+    if (editing === session) setSaving(false);
+    showError(editing === session ? "editorError" : "scheduleError", failure);
+  }
+}
 
 $("days").append(
   ...["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((name) => {
@@ -440,7 +455,7 @@ function setSaving(saving) {
   $("save").textContent = saving ? "Saving" : "Save";
 }
 
-$("editor").addEventListener("submit", async (event) => {
+$("editor").addEventListener("submit", (event) => {
   event.preventDefault();
   const { id, enabled, steps } = editing;
   const name = $("name").value.trim();
@@ -457,17 +472,13 @@ $("editor").addEventListener("submit", async (event) => {
   if (problem) return;
 
   const tasks = steps.map((step) => ({ zones: [...step.zones].sort((a, b) => a - b), runTime: step.minutes }));
-  setSaving(true);
-  try {
-    if (id) await api("PUT", "schedules/update", { id, name, days, startTime, tasks, enabled });
-    else await api("POST", "schedules/create", { name, days, startTime, tasks });
-    await refreshSchedules();
-    navigate("/");
-  } catch (error) {
-    console.error(error);
-    setSaving(false);
-    showError("editorError", "That didn\u2019t save. Try again.");
-  }
+  finish(
+    () =>
+      id
+        ? api("PUT", "schedules/update", { id, name, days, startTime, tasks, enabled })
+        : api("POST", "schedules/create", { name, days, startTime, tasks }),
+    `${name} didn\u2019t save. Try again.`
+  );
 });
 
 let deleteTimer;
@@ -477,7 +488,7 @@ function disarmDelete() {
   $("delete").textContent = "Delete";
 }
 
-$("delete").addEventListener("click", async () => {
+$("delete").addEventListener("click", () => {
   if (!$("delete").dataset.armed) {
     $("delete").dataset.armed = "true";
     $("delete").textContent = "Delete for good?";
@@ -485,16 +496,9 @@ $("delete").addEventListener("click", async () => {
     return;
   }
   disarmDelete();
-  setSaving(true);
-  try {
-    await api("DELETE", "schedules/delete", { id: editing.id });
-    await refreshSchedules();
-    navigate("/");
-  } catch (error) {
-    console.error(error);
-    setSaving(false);
-    showError("editorError", "That didn\u2019t delete. Try again.");
-  }
+  const { id } = editing;
+  const name = state.schedules[id]?.name || "Untitled";
+  finish(() => api("DELETE", "schedules/delete", { id }), `${name} didn\u2019t delete. Try again.`);
 });
 
 $("newSchedule").addEventListener("click", () => navigate("/create-schedule"));
