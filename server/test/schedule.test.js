@@ -32,8 +32,15 @@ test("nothing is due when it is off, on another day, already run or has no time"
 
 test("clock changes do not replay old starts or stop new ones", () => {
   const limit = 600000;
-  const now = at(25, 12, 0);
-  assert.equal(checkFrom(now - 5000, now, limit), now - 5000);
+  const now = at(25, 12, 0, 30);
+  const minute = at(25, 12, 0) - 1;
+  assert.equal(checkFrom(now - 45000, now, limit), now - 45000);
   assert.equal(checkFrom(at(1, 0, 0), now, limit), now - limit);
-  assert.equal(checkFrom(at(30, 0, 0), now, limit), now - 60000);
+  assert.equal(checkFrom(at(30, 0, 0), now, limit), minute);
+});
+
+test("a schedule turned on during its minute still runs, but not one turned on later", () => {
+  const check = (now) => due({}, checkFrom(now - 5000, now, 600000), now);
+  assert.equal(check(at(25, 6, 0, 40)), at(25, 6, 0));
+  assert.equal(check(at(25, 6, 1, 10)), null);
 });

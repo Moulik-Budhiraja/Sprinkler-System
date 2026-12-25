@@ -16,8 +16,10 @@ export function dueStart(schedule, since, now) {
   return null;
 }
 
-// Where the next check should begin, so no minute is skipped. If the clock moved back or
-// jumped far ahead, this does not go looking for old starts.
+// Where the next check should begin, so no minute is skipped. It always covers the current
+// minute, for a schedule that was just made or turned on. If the clock moved back or jumped
+// far ahead, this does not go looking for old starts.
 export function checkFrom(checkedUntil, now, limit) {
-  return checkedUntil > now ? now - 60000 : Math.max(checkedUntil, now - limit);
+  const thisMinute = Math.floor(now / 60000) * 60000 - 1;
+  return Math.max(Math.min(checkedUntil, thisMinute), now - limit);
 }
