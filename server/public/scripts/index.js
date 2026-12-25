@@ -285,20 +285,29 @@ function renderSchedules() {
   if (focused) document.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
 }
 
+// Schedule changes go out one at a time, in the order they were made
+let saving = 0;
+let lastSave = Promise.resolve();
+function save(method, path, body) {
+  saving++;
+  const result = lastSave.then(() => api(method, path, body)).finally(() => saving--);
+  lastSave = result.catch(() => {});
+  return result;
+}
+
 async function setEnabled(id, enabled) {
-  const before = state.schedules[id];
-  const show = (schedule) => {
-    state.schedules = { ...state.schedules, [id]: schedule };
+  const show = (value) => {
+    state.schedules = { ...state.schedules, [id]: { ...state.schedules[id], enabled: value } };
     renderSchedules();
     renderControl();
   };
   showError("scheduleError");
-  show({ ...before, enabled });
+  show(enabled);
   try {
-    await api("PUT", "schedules/update", { ...before, id, enabled });
+    await save("PUT", "schedules/update", { id, enabled });
   } catch (error) {
     console.error(error);
-    show(before);
+    if (state.schedules[id]?.enabled === enabled) show(!enabled);
     showError("scheduleError", "That didn\u2019t save. Try again.");
   }
   refreshSchedules();
@@ -333,7 +342,7 @@ $("more").addEventListener("click", () => {
 
 /* ---------------------------------------------------------------- editor */
 
-let editing = null; // { id, enabled, steps }, a new object each time the editor opens
+let editing = null; // { id, steps }, a new object each time the editor opens
 
 // A slow save may finish after the editor was closed or moved on to another schedule
 async function finish(work, failure) {
@@ -366,7 +375,6 @@ $("days").append(
 function openEditor(id, schedule) {
   editing = {
     id,
-    enabled: schedule?.enabled ?? true,
     steps: schedule?.tasks.map((task) => ({ zones: new Set(task.zones), minutes: task.runTime })) ?? [
       { zones: new Set(), minutes: 15 },
     ],
@@ -457,7 +465,7 @@ function setSaving(saving) {
 
 $("editor").addEventListener("submit", (event) => {
   event.preventDefault();
-  const { id, enabled, steps } = editing;
+  const { id, steps } = editing;
   const name = $("name").value.trim();
   const startTime = $("time").value;
   const days = [...$("days").children].flatMap((b, i) => (b.getAttribute("aria-pressed") === "true" ? [i] : []));
@@ -475,8 +483,8 @@ $("editor").addEventListener("submit", (event) => {
   finish(
     () =>
       id
-        ? api("PUT", "schedules/update", { id, name, days, startTime, tasks, enabled })
-        : api("POST", "schedules/create", { name, days, startTime, tasks }),
+        ? save("PUT", "schedules/update", { id, name, days, startTime, tasks })
+        : save("POST", "schedules/create", { name, days, startTime, tasks }),
     `${name} didn\u2019t save. Try again.`
   );
 });
@@ -498,7 +506,7 @@ $("delete").addEventListener("click", () => {
   disarmDelete();
   const { id } = editing;
   const name = state.schedules[id]?.name || "Untitled";
-  finish(() => api("DELETE", "schedules/delete", { id }), `${name} didn\u2019t delete. Try again.`);
+  finish(() => save("DELETE", "schedules/delete", { id }), `${name} didn\u2019t delete. Try again.`);
 });
 
 $("newSchedule").addEventListener("click", () => navigate("/create-schedule"));
@@ -552,7 +560,7 @@ const refreshTasks = latest(
 const refreshSchedules = latest(
   () => api("GET", "schedules"),
   (data, failed) => {
-    if (failed) return;
+    if (failed || saving) return; // a change on its way is newer, and refreshes when done
     state.schedules = data;
     state.schedulesFresh = true;
     remember();
