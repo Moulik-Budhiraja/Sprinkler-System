@@ -44,7 +44,24 @@ function showError(id, message) {
 
 /* ------------------------------------------------------------------ state */
 
-const saved = JSON.parse(localStorage.getItem("sprinklers") ?? "null");
+// The last known data shows straight away. Storage may be blocked or full, so it is optional.
+function recall() {
+  try {
+    return JSON.parse(localStorage.getItem("sprinklers"));
+  } catch {
+    return null;
+  }
+}
+
+function remember() {
+  try {
+    localStorage.setItem("sprinklers", JSON.stringify({ schedules: state.schedules, history: state.history }));
+  } catch {
+    // Nothing is lost, the next visit just loads from the server first
+  }
+}
+
+const saved = recall();
 
 const state = {
   link: "connecting", // connecting, online or offline
@@ -206,9 +223,12 @@ async function change(work, failure) {
     console.error(error);
     showError("runError", failure);
   }
-  await Promise.all([refreshTasks(), refreshHistory()]);
-  state.busy = false;
-  renderControl();
+  try {
+    await Promise.all([refreshTasks(), refreshHistory()]);
+  } finally {
+    state.busy = false;
+    renderControl();
+  }
 }
 
 $("start").addEventListener("click", () =>
@@ -516,9 +536,6 @@ function latest(load, apply) {
   };
 }
 
-const remember = () =>
-  localStorage.setItem("sprinklers", JSON.stringify({ schedules: state.schedules, history: state.history }));
-
 const refreshTasks = latest(
   () => api("GET", "tasks"),
   (data, failed) => {
@@ -556,7 +573,7 @@ const refresh = () => Promise.all([refreshTasks(), refreshSchedules(), refreshHi
 async function poll() {
   for (;;) {
     await new Promise((resolve) => setTimeout(resolve, 10000));
-    if (!document.hidden && !state.busy) await refresh();
+    if (!document.hidden && !state.busy) await refresh().catch(console.error);
   }
 }
 
