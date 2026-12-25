@@ -42,7 +42,7 @@ async function controller(path, init = {}) {
 }
 
 // Scheduled runs that are due, by schedule id. Once sent, a run stays here until the
-// controller has it: { start, before, tasks, sentAt, arrived }
+// controller has it: { start, before, tasks, sentAt, stopped, arrived }
 const waiting = new Map();
 
 async function getTasks() {
@@ -52,7 +52,7 @@ async function getTasks() {
   // Stopping a task reads this list first, so a run that was stopped is never sent again
   for (const run of waiting.values()) {
     if (!run.sentAt || run.arrived) continue;
-    run.arrived = includesRuns(data.tasks.filter((task) => !run.before.has(task.id)), run.tasks);
+    run.arrived = includesRuns(data.tasks.filter((task) => !run.before.some((old) => old.id === task.id)), run.tasks);
   }
   return data.tasks;
 }
@@ -156,10 +156,14 @@ app.get("/api/history", guard(async (req, res) => {
 app.post("/api/history/create", guard(async (req, res) => {
   const { zones, event, reason } = req.body;
 
-  // The controller only reports a stop for a run it had, so that run is not sent again
+  // The controller only reports a stop for a run it had. More stops for these zones than it
+  // had runs before means it got the scheduled one too, so that is not sent again.
   if (event === "Stopped") {
+    const count = (list) => list.filter((task) => sameZones(task.zones, zones)).length;
     for (const run of waiting.values()) {
-      if (run.sentAt && run.tasks.some((task) => sameZones(task.zones, zones))) run.arrived = true;
+      if (!run.sentAt || !count(run.tasks)) continue;
+      run.stopped.push({ zones });
+      if (count(run.stopped) > count(run.before)) run.arrived = true;
     }
   }
 
@@ -305,8 +309,9 @@ loop("schedules", 5000, async () => {
       }
 
       // Always the steps as they are saved now, even when sending again
-      run.before = new Set(current.map((task) => task.id));
+      run.before = current;
       run.tasks = tasks;
+      run.stopped = [];
       run.sentAt = Date.now();
       try {
         await addTasks(run.tasks);
