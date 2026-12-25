@@ -6,6 +6,7 @@ import fs from "fs/promises";
 import { existsSync } from "fs";
 import { v4 as uuid4 } from "uuid";
 import { includesRuns, logHistory, readData, updateData } from "./helpers.js";
+import { checkFrom, dueStart } from "./schedule.js";
 import { savePath } from "./constants.js";
 import dotenv from "dotenv";
 dotenv.config();
@@ -237,29 +238,31 @@ app.post("/api/zones", guard(async (req, res) => {
   res.json({ success: true });
 }));
 
-function isDue(schedule, now) {
-  const time = `${now.getHours().toString().padStart(2, "0")}:${now
-    .getMinutes()
-    .toString()
-    .padStart(2, "0")}`;
+// How late a schedule may still start, for when the controller is slow or offline
+const LATE_LIMIT = 10 * 60 * 1000;
 
-  return Boolean(
-    schedule?.enabled &&
-      schedule.days.includes(now.getDay()) &&
-      schedule.startTime === time &&
-      schedule.lastRun + 60 < Math.floor(now / 1000)
-  );
-}
+const waiting = new Map(); // schedule id to the start it is waiting to run
+let checkedUntil = Date.now() - 60000;
 
 loop("schedules", 5000, async () => {
-  // One moment for the whole pass, so a slow reply that runs into the next minute
-  // cannot make a schedule miss its start
-  const now = new Date();
+  const now = Date.now();
   const { schedules } = await readData();
 
-  for (const [id, { name }] of Object.entries(schedules)) {
-    if (!isDue(schedules[id], now)) continue;
-    console.log("Running schedule", name);
+  const since = checkFrom(checkedUntil, now, LATE_LIMIT);
+  for (const [id, schedule] of Object.entries(schedules)) {
+    const start = dueStart(schedule, since, now);
+    if (start) waiting.set(id, start);
+  }
+  checkedUntil = now;
+
+  for (const [id, start] of waiting) {
+    const stillDue = (schedule) => dueStart(schedule, start - 1, start) === start;
+
+    if (!stillDue(schedules[id]) || Date.now() - start > LATE_LIMIT) {
+      console.log("Not running schedule", id, "due", new Date(start).toISOString());
+      waiting.delete(id);
+      continue;
+    }
 
     // Throws if the controller is unreachable, so the next pass tries again
     const before = new Set((await getTasks()).map((task) => task.id));
@@ -268,11 +271,13 @@ loop("schedules", 5000, async () => {
     // It may have been edited, turned off or deleted while the controller replied.
     const tasks = await updateData((data) => {
       const schedule = data.schedules[id];
-      if (!isDue(schedule, now)) return null;
+      if (!stillDue(schedule)) return null;
       schedule.lastRun = Math.floor(Date.now() / 1000);
       return schedule.tasks;
     });
+    waiting.delete(id);
     if (!tasks) continue;
+    console.log("Running schedule", schedules[id].name);
 
     for (let attempt = 1; ; attempt++) {
       try {
