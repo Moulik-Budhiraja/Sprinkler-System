@@ -266,7 +266,7 @@ loop("schedules", 5000, async () => {
 
   for (const [id, run] of waiting) {
     const { start } = run;
-    // Still on, for this day and time. Editing it or turning it off cancels the run.
+    // Still on, for this day and time. Turning it off, deleting or moving it cancels the run.
     const planned = (schedule) => dueStart(schedule && { ...schedule, lastRun: 0 }, start - 1, start) === start;
     const drop = (why) => {
       console.log(`Not running schedule ${id} due ${new Date(start).toISOString()}: ${why}`);
@@ -299,9 +299,10 @@ loop("schedules", 5000, async () => {
         continue;
       }
 
-      run.before ??= new Set(current.map((task) => task.id));
-      run.tasks ??= tasks;
-      run.sentAt ??= Date.now();
+      // Always the steps as they are saved now, even when sending again
+      run.before = new Set(current.map((task) => task.id));
+      run.tasks = tasks;
+      run.sentAt = Date.now();
       try {
         await addTasks(run.tasks);
       } catch (err) {
