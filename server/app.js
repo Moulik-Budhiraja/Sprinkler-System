@@ -41,9 +41,19 @@ async function controller(path, init = {}) {
   }
 }
 
+// Scheduled runs that are due, by schedule id. Once sent, a run stays here until the
+// controller has it: { start, before, tasks, sentAt, arrived }
+const waiting = new Map();
+
 async function getTasks() {
   const data = await controller("/tasks");
   if (!Array.isArray(data?.tasks)) throw new Error("controller sent no task list");
+
+  // Stopping a task reads this list first, so a run that was stopped is never sent again
+  for (const run of waiting.values()) {
+    if (!run.sentAt || run.arrived) continue;
+    run.arrived = includesRuns(data.tasks.filter((task) => !run.before.has(task.id)), run.tasks);
+  }
   return data.tasks;
 }
 
@@ -241,7 +251,6 @@ app.post("/api/zones", guard(async (req, res) => {
 // How late a schedule may still start, for when the controller is slow or offline
 const LATE_LIMIT = 10 * 60 * 1000;
 
-const waiting = new Map(); // schedule id to the start it is waiting to run
 let checkedUntil = Date.now() - 60000;
 
 loop("schedules", 5000, async () => {
@@ -251,49 +260,61 @@ loop("schedules", 5000, async () => {
   const since = checkFrom(checkedUntil, now, LATE_LIMIT);
   for (const [id, schedule] of Object.entries(schedules)) {
     const start = dueStart(schedule, since, now);
-    if (start) waiting.set(id, start);
+    if (start) waiting.set(id, { start });
   }
   checkedUntil = now;
 
-  for (const [id, start] of waiting) {
-    const stillDue = (schedule) => dueStart(schedule, start - 1, start) === start;
-
-    if (!stillDue(schedules[id]) || Date.now() - start > LATE_LIMIT) {
-      console.log("Not running schedule", id, "due", new Date(start).toISOString());
+  for (const [id, run] of waiting) {
+    const { start } = run;
+    // Still on, for this day and time. Editing it or turning it off cancels the run.
+    const planned = (schedule) => dueStart(schedule && { ...schedule, lastRun: 0 }, start - 1, start) === start;
+    const drop = (why) => {
+      console.log(`Not running schedule ${id} due ${new Date(start).toISOString()}: ${why}`);
       waiting.delete(id);
-      continue;
-    }
+    };
 
     // Throws if the controller is unreachable, so the next pass tries again
-    const before = new Set((await getTasks()).map((task) => task.id));
+    const current = await getTasks();
 
-    // Claim this run first, so a crash or lost reply can never water twice.
-    // It may have been edited, turned off or deleted while the controller replied.
-    const tasks = await updateData((data) => {
-      const schedule = data.schedules[id];
-      if (!stillDue(schedule)) return null;
-      schedule.lastRun = Math.floor(Date.now() / 1000);
-      return schedule.tasks;
-    });
-    waiting.delete(id);
-    if (!tasks) continue;
-    console.log("Running schedule", schedules[id].name);
+    if (!run.arrived) {
+      if (Date.now() - start > LATE_LIMIT) {
+        drop("too late");
+        continue;
+      }
 
-    for (let attempt = 1; ; attempt++) {
+      // Claim it before sending, so a crash can never water twice
+      const tasks = await updateData((data) => {
+        const schedule = data.schedules[id];
+        if (!planned(schedule)) return null;
+        if (!run.sentAt && (schedule.lastRun ?? 0) * 1000 >= start) return null;
+        schedule.lastRun = Math.floor(Date.now() / 1000);
+        return schedule.tasks;
+      });
+      if (!tasks) {
+        drop("changed, turned off or already run");
+        continue;
+      }
+      if (run.sentAt && Date.now() - run.sentAt >= (run.tasks[0]?.runTime ?? 0) * 60000) {
+        drop("sent, but may have finished unseen");
+        continue;
+      }
+
+      run.before ??= new Set(current.map((task) => task.id));
+      run.tasks ??= tasks;
+      run.sentAt ??= Date.now();
       try {
-        await addTasks(tasks);
-        break;
+        await addTasks(run.tasks);
       } catch (err) {
-        // Reply lost: ask the controller whether these runs arrived anyway
-        const added = (await getTasks()).filter((task) => !before.has(task.id));
-        if (includesRuns(added, tasks)) break;
-        if (attempt >= 3) throw err;
+        // The next pass checks whether it arrived anyway, and sends it again if not
+        console.error(new Date().toISOString(), "No reply to schedule", id, err.message);
+        continue;
       }
     }
 
+    waiting.delete(id);
     let timestamp = Math.floor(Date.now() / 1000);
 
-    for (const task of tasks) {
+    for (const task of run.tasks) {
       console.log(
         await logHistory(task.zones, "Started", "Schedule", timestamp)
       );
