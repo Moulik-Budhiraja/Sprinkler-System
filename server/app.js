@@ -90,20 +90,9 @@ app.use(bodyParser.json());
 
 app.set("view engine", "ejs");
 
-app.get("/", (req, res) => {
+// One page; these paths only decide what it opens on
+app.get(["/", "/quick-task", "/create-schedule", "/edit-schedule"], (req, res) => {
   res.render("index");
-});
-
-app.get("/quick-task", (req, res) => {
-  res.render("quick-task");
-});
-
-app.get("/create-schedule", (req, res) => {
-  res.render("create-schedule");
-});
-
-app.get("/edit-schedule", (req, res) => {
-  res.render("edit-schedule");
 });
 
 app.get("/api/schedules", guard(async (req, res) => {
