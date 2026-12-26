@@ -1,6 +1,6 @@
 import * as T from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { behind, makeSpray } from "./water.js";
+import { behind, HEADS, makeSpray, TURNING } from "./water.js";
 
 const ZONES = 8;
 const FOV = 24;
@@ -15,11 +15,14 @@ const groundFragment = `
 varying vec2 at;
 uniform sampler2D frame,sceneDepth;
 uniform mat4 unproject;
-uniform vec4 spots[${ZONES}]; // x, z, reach
+uniform vec4 spots[${ZONES * HEADS}]; // x, z, reach, zone, for every sprinkler with something to show
+uniform int count;
 uniform vec4 marks[${ZONES}]; // wet, picked, waiting, raining
 uniform float ground,time,day;
 uniform vec3 sun,eye,ringColour;
 float hash(vec2 p){vec3 q=fract(vec3(p.xyx)*vec3(.1031,.1030,.0973));q+=dot(q,q.yzx+33.33);return fract((q.x+q.y)*q.z);}
+// Sprinklers side by side water one shape
+float blend(float a,float b){float h=max(1.4-abs(a-b),0.)/1.4;return min(a,b)-h*h*.35;}
 float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
 void main(){
  vec3 c=texture2D(frame,at).rgb;
@@ -29,19 +32,30 @@ void main(){
  vec3 dx=dFdx(p),dy=dFdy(p);
  vec3 n=normalize(cross(dx,dy));
  float pixel=max(length(dx.xz),length(dy.xz));
- if(z<1.&&p.y<ground+.3&&abs(n.y)>.6&&pixel<.5){
+ if(count>0&&z<1.&&p.y<ground+.46&&abs(n.y)>.6&&pixel<.5){
   float wet=0.,rain=0.,ring=0.,fill=0.;
+  float edge[${ZONES}],size[${ZONES}]; vec2 side[${ZONES}];
+  for(int i=0;i<${ZONES};i++)edge[i]=99.;
+  for(int i=0;i<count;i++){
+   vec2 away=p.xz-spots[i].xy;
+   int zone=int(spots[i].w);
+   float d=length(away)-spots[i].z;
+   if(d<edge[zone]){side[zone]=away;size[zone]=spots[i].z;}
+   edge[zone]=blend(edge[zone],d);
+  }
+  float rough=(noise(p.xz*2.3)-.5)*.7;
   for(int i=0;i<${ZONES};i++){
-   float r=spots[i].z,d=distance(p.xz,spots[i].xy);
-   if(d>r+1.)continue;
-   float near=1.-smoothstep(r*.7,r*1.04,d+(noise(p.xz*2.3)-.5)*.7);
+   float d=edge[i],r=size[i];
+   if(d>1.)continue;
+   float near=1.-smoothstep(-r*.3,r*.04,d+rough*min(1.,r*.4));
    wet=max(wet,near*marks[i].x);
    rain=max(rain,near*marks[i].w);
-   float line=1.-smoothstep(.02,.02+pixel*1.2,abs(d-r)-.012);
-   float a=atan(p.z-spots[i].y,p.x-spots[i].x);
-   float dash=smoothstep(.0,.08,abs(fract(a*24./6.28318+.5)-.5)-.17);
-   ring=max(ring,line*max(marks[i].y,marks[i].z*dash));
-   fill=max(fill,step(d,r)*(.10+.12*smoothstep(r*.5,r,d))*marks[i].y);
+   float line=1.-smoothstep(.02,.02+pixel*1.2,abs(d)-.012);
+   if(line>0.){
+    float dash=marks[i].z>0.?smoothstep(.0,.08,abs(fract(atan(side[i].y,side[i].x)*floor(r*8.)/6.28318+.5)-.5)-.17):0.;
+    ring=max(ring,line*max(marks[i].y,marks[i].z*dash));
+   }
+   fill=max(fill,step(d,0.)*(.10+.12*smoothstep(-r*.5,0.,d))*marks[i].y);
   }
   float grey=1.-clamp((max(c.r,max(c.g,c.b))-min(c.r,min(c.g,c.b)))*4.,0.,1.);
   vec3 soaked=c*mix(vec3(.66,.74,.62),vec3(.6,.63,.68),grey);
@@ -114,14 +128,12 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
     unit: { value: 0.001 },
   };
 
+  const material = new T.ShaderMaterial({ vertexShader: headVertex, fragmentShader: headFragment, uniforms: shared });
+  const body = new T.CylinderGeometry(0.075, 0.085, HEAD, 20).translate(0, HEAD / 2, 0);
+  const cap = new T.CylinderGeometry(0.1, 0.1, 0.07, 20).translate(0, HEAD - 0.02, 0);
   const zones = Array.from({ length: ZONES }, (_, i) => {
-    const spray = makeSpray(shared, i * 1.7);
-    const head = new T.Group();
-    const material = new T.ShaderMaterial({ vertexShader: headVertex, fragmentShader: headFragment, uniforms: shared });
-    const body = new T.Mesh(new T.CylinderGeometry(0.075, 0.085, HEAD, 20).translate(0, HEAD / 2, 0), material);
-    const cap = new T.Mesh(new T.CylinderGeometry(0.1, 0.1, 0.07, 20).translate(0, HEAD - 0.02, 0), material);
-    head.add(body, cap);
-    return { zone: i + 1, x: 0, z: 0, spray, head, rise: 0, wet: 0, rain: 0, picked: 0, waiting: 0, want: {} };
+    const spray = makeSpray(shared, i * 1.7, world.spots[i + 1]?.heads?.length > 1);
+    return { zone: i + 1, x: 0, z: 0, placed: false, heads: [], reach: 0, spray, head: new T.Group(), rise: 0, wet: 0, rain: 0, picked: 0, waiting: 0, want: {} };
   });
   const overlay = new T.Scene();
   for (const { spray, head } of zones) overlay.add(spray.group, head);
@@ -129,7 +141,8 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
   const ground = {
     frame: { value: world.frame },
     unproject: { value: new T.Matrix4() },
-    spots: { value: zones.map(() => new T.Vector4()) },
+    spots: { value: Array.from({ length: ZONES * HEADS }, () => new T.Vector4()) },
+    count: { value: 0 },
     marks: { value: zones.map(() => new T.Vector4()) },
     ground: { value: world.ground },
     eye: { value: camera.position },
@@ -150,17 +163,59 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
   backdrop.add(sheet);
   const flat = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
+  // A world gives each zone it knows as { at: [x, z], heads: [[x, z, height]], reach }. Zones
+  // it leaves out wait beside the yard until someone puts them in it.
+  for (const item of zones) {
+    const { at, heads = [at], reach = 3 } = world.spots[item.zone] ?? {
+      at: [world.bounds.x[1] + 1.4, world.bounds.z[1] - 1.5 - 2 * (item.zone - 1)],
+    };
+    [item.x, item.z] = at;
+    item.placed = Boolean(world.spots[item.zone]);
+    item.reach = reach;
+    item.heads = heads.slice(0, HEADS).map(([x, z, height = world.ground]) => ({ dx: x - at[0], dz: z - at[1], height }));
+    for (let i = 0; i < item.heads.length; i++) {
+      const one = new T.Group();
+      one.add(new T.Mesh(body, material), new T.Mesh(cap, material));
+      one.scale.setScalar(reach < TURNING ? 0.62 : 1);
+      item.head.add(one);
+    }
+  }
+  const headsOf = (item) => item.heads.map(({ dx, dz, height }) => ({ x: item.x + dx, z: item.z + dz, height }));
+
+  function layOut() {
+    for (const item of zones) {
+      const { heads, reach, count: number } = item.spray.uniforms;
+      reach.value = item.reach;
+      number.value = item.heads.length;
+      headsOf(item).forEach(({ x, z, height }, i) => {
+        const one = item.head.children[i];
+        one.position.set(x, height, z);
+        heads.value[i].set(x, height + HEAD * one.scale.x, z);
+      });
+    }
+    refresh();
+  }
+
+  // Only what shows is worked out for every pixel
+  function markGround() {
+    let count = 0;
+    for (const item of zones) {
+      if (!item.placed || !(item.wet || item.picked || item.waiting || item.rain)) continue;
+      for (const { x, z } of headsOf(item)) ground.spots.value[count++].set(x, z, item.reach, item.zone - 1);
+    }
+    ground.count.value = count;
+  }
+
+  // Moves a zone and all its sprinklers, or takes it out of the yard when no place is given
   function moveSpot(zone, x, z) {
     const item = zones[zone - 1];
     const { bounds } = world;
-    item.x = clamp(x, bounds.x[0], bounds.x[1]);
-    item.z = clamp(z, bounds.z[0], bounds.z[1]);
-    const reach = world.reach?.[zone] ?? 3;
-    item.head.position.set(item.x, world.ground, item.z);
-    item.spray.uniforms.origin.value.set(item.x, world.ground + HEAD, item.z);
-    item.spray.uniforms.reach.value = reach;
-    ground.spots.value[zone - 1].set(item.x, item.z, reach, 0);
-    refresh();
+    item.placed = x !== undefined;
+    if (item.placed) {
+      item.x = clamp(x, bounds.x[0], bounds.x[1]);
+      item.z = clamp(z, bounds.z[0], bounds.z[1]);
+    }
+    layOut();
   }
 
   /* ------------------------------------------------------------------ view */
@@ -230,14 +285,15 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
   // Stands on the side of the house where the water is
   function closeUp(list) {
     const middle = new T.Vector3((world.house.x[0] + world.house.x[1]) / 2, 0, (world.house.z[0] + world.house.z[1]) / 2);
-    const x = list.reduce((sum, i) => sum + i.x, 0) / list.length - middle.x;
-    const z = list.reduce((sum, i) => sum + i.z, 0) / list.length - middle.z;
+    const all = list.flatMap(headsOf);
+    const x = all.reduce((sum, i) => sum + i.x, 0) / all.length - middle.x;
+    const z = all.reduce((sum, i) => sum + i.z, 0) / all.length - middle.z;
     const theta = Math.atan2(x, z);
     // Enough of the yard around it to know where you are, but nothing past its edge
     const { bounds } = world;
     const around = size.height > size.width ? 5.5 : 8;
     const near = (at, [low, high]) => [clamp(at - around, low, high), clamp(at + around, low, high)];
-    const points = list.flatMap((i) => corners({ x: near(i.x, bounds.x), z: near(i.z, bounds.z) }, world.ground, world.ground + 1.4));
+    const points = all.flatMap((i) => corners({ x: near(i.x, bounds.x), z: near(i.z, bounds.z) }, world.ground, world.ground + 1.4));
     return fit(points, { theta, phi: 1.02 });
   }
 
@@ -255,12 +311,12 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
     refresh();
   }
 
-  const running = () => zones.filter((i) => i.want.running);
+  const running = () => zones.filter((i) => i.placed && i.want.running);
   function frameView() {
     if (mode === "plan") return fit(everything(), { theta: size.height > size.width ? 0 : Math.PI / 2, phi: 0.16 });
     const watched = mode === "follow" ? running() : [];
     if (!watched.length) return wholeYard();
-    return closeUp([...watched, ...zones.filter((i) => i.want.picked)]);
+    return closeUp([...watched, ...zones.filter((i) => i.placed && i.want.picked)]);
   }
 
   // Follows the water when it starts, moves or stops, but leaves a view someone chose alone
@@ -309,7 +365,8 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
   function stepZones(dt, time) {
     let busy = false;
     for (const item of zones) {
-      const { want, spray } = item;
+      const { spray } = item;
+      const want = item.placed ? item.want : {};
       const goals = {
         rise: want.running || want.picked || want.waiting ? 1 : 0,
         picked: want.picked ? 1 : 0,
@@ -341,10 +398,11 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
       spray.group.visible = item.flowing || time - stop.value < 2.5;
       busy ||= spray.group.visible;
 
-      item.head.position.y = world.ground - HEAD * 1.2 * (1 - ease(item.rise));
+      item.head.position.y = -HEAD * 1.2 * (1 - ease(item.rise));
       item.head.visible = item.rise > 0;
       ground.marks.value[item.zone - 1].set(ease(item.wet), item.picked, item.waiting, item.rain);
     }
+    markGround();
     return busy;
   }
 
@@ -415,9 +473,10 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
     const point = groundAt(clientX, clientY);
     if (!point) return null;
     const near = zones
-      .map((i) => ({ zone: i.zone, away: Math.hypot(i.x - point.x, i.z - point.z) }))
+      .filter((i) => i.placed)
+      .flatMap((i) => headsOf(i).map(({ x, z }) => ({ zone: i.zone, away: Math.hypot(x - point.x, z - point.z), reach: i.reach })))
       .sort((a, b) => a.away - b.away)[0];
-    return near.away < 1.6 ? near.zone : null;
+    return near?.away < Math.min(1.6, near.reach) ? near.zone : null;
   }
   const above = new T.Vector3();
   function screenAt(zone) {
@@ -447,7 +506,8 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
     follow(true);
   }
 
-  for (const { zone } of zones) moveSpot(zone, ...(saved?.[zone] ?? world.spots[zone]));
+  layOut();
+  for (const { zone } of zones) if (saved?.[zone]) moveSpot(zone, ...saved[zone]);
   const lighten = () => (shared.day.value = clamp((Math.sin(((hour - 6) * Math.PI) / 12) + 0.14) / 0.36, 0, 1));
   lighten();
   await world.load(hour, redraw);
@@ -460,6 +520,7 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
     zoneAt,
     moveSpot,
     spot: (zone) => [zones[zone - 1].x, zones[zone - 1].z],
+    placed: (zone) => zones[zone - 1].placed,
     onDraw: (listener) => (onDraw = listener),
     setHour(next) {
       if (Math.abs(next - (sweep?.to ?? hour)) < 0.05) return;

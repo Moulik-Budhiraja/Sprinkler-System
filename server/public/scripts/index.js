@@ -95,6 +95,9 @@ const pins = new Map(
   })
 );
 
+// A zone that has no place in the yard waters nothing. Arrange can give it one.
+const inUse = (zone) => !yard || yard.placed(zone);
+
 // While a schedule is open, the yard picks zones for the step being edited
 function pick(zone) {
   if (state.arranging) return;
@@ -156,6 +159,7 @@ function renderControl() {
           ? `Ran ${midSentence(day(new Date(runs[zone] * 1000), now))}`
           : "No recent run";
     const busy = Boolean(task) || place >= 0;
+    pin.hidden = !inUse(zone) && !busy && !chosen.has(zone) && !state.arranging;
     pin.classList.toggle("zone--on", Boolean(task));
     pin.classList.toggle("zone--queued", !task && place >= 0);
     // The last run only matters for the one zone being looked at
@@ -346,14 +350,15 @@ async function startYard() {
     });
     scene.onDraw(() => {
       const { top, right, bottom, left, width, height } = freeSpace();
-      placePins(scene, pins, stems, { top, left: left - 4, right: width - right + 4, bottom: height - bottom + 24 }, walls);
+      placePins(scene, pins, stems, { top, left: left - 4, right: width - right + 4, bottom: height - bottom + 10 }, walls);
     });
     yard = scene;
-    for (const zone of ZONES) savedSpots.set(zone, yard.spot(zone));
+    for (const zone of ZONES) savedSpots.set(zone, yard.placed(zone) ? yard.spot(zone) : null);
     clearTimeout(plain);
     document.body.classList.remove("no-yard");
     document.body.classList.add("has-yard");
     fitYard();
+    if (editing) renderSteps();
     renderControl();
     yard.resize();
   } catch (error) {
@@ -396,7 +401,7 @@ function setArranging(on) {
 }
 $("arrange").addEventListener("click", () => setArranging(!state.arranging));
 
-const savedSpots = new Map(); // where the server has each zone
+const savedSpots = new Map(); // where the server has each zone, if it has a place
 function saveSpot(zone) {
   const spot = yard.spot(zone);
   save("PUT", "yard", { zone, x: spot[0], z: spot[1] }).then(
@@ -407,7 +412,8 @@ function saveSpot(zone) {
     (error) => {
       console.error(error);
       // If it has moved again since, that newer place is still being saved
-      if (yard?.spot(zone).join() === spot.join()) yard.moveSpot(zone, ...savedSpots.get(zone));
+      if (yard?.spot(zone).join() === spot.join()) yard.moveSpot(zone, ...(savedSpots.get(zone) ?? []));
+      renderControl();
       showError("runError", "That didn\u2019t save. Try again.");
     }
   );
@@ -664,7 +670,9 @@ function renderSteps() {
       }
 
       const zones = el("div", "step__zones");
-      for (const zone of ZONES) {
+      const choices = ZONES.filter((zone) => inUse(zone) || step.zones.has(zone));
+      zones.style.setProperty("--count", choices.length);
+      for (const zone of choices) {
         const button = el("button", "", zone);
         button.setAttribute("aria-label", `Zone ${zone}`);
         button.setAttribute("aria-pressed", step.zones.has(zone));
