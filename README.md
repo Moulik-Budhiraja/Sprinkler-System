@@ -14,6 +14,7 @@ This irrigation controller allows you to remotely control, schedule, and monitor
   - Schedules can be a sequence of tasks, a single task with multiple zones, or a combination of both
 - Monitor the status of your irrigation system
 - View the history of past tasks
+- See and pick zones on a 3D yard, lit for the time of day, with the water running where it is on
 
 ## Hardware
 
@@ -40,6 +41,10 @@ cd Sprinkler-System/server
 # Deploy the stack
 docker-compose up -d
 ```
+
+Open the page and use Arrange to drag each zone to where its sprinkler is.
+
+The yard shows a plain house. To show your own, put a `house.js` in a `house` folder next to `data.json`. It should export `makeWorld(renderer, base)` and return the same things as [sample.js](server/public/scripts/yard/sample.js). Images and other files can go in the same folder.
 
 ### ESP32
 

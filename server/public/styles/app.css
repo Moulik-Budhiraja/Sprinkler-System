@@ -1,33 +1,33 @@
 :root {
-  color-scheme: light dark;
-  --page: #ffffff;
-  --tile: #f0f2f4;
-  --tile-hover: #e6e9ec;
-  --ink: #10181f;
+  color-scheme: light;
+  --page: #e7e7e2;
+  --surface: #ffffff;
+  --tile: #eef0f1;
+  --tile-hover: #e2e5e7;
+  --ink: #14181c;
   --on-ink: #ffffff;
-  --muted: #5a6671;
+  --muted: #4e565d;
   --blue: #0068d6;
   --blue-hover: #005bbd;
-  --link: #0068d6;
-  --red: #c62f28;
-  --water: #8fd0ff;
-  --water-tile: #ddeffc;
+  --link: #0062ca;
+  --red: #b3261e;
+  --lift: 0 1px 6px rgb(20 24 28 / 0.12);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --page: #1c1d1f;
-    --tile: #2a2c2f;
-    --tile-hover: #34373a;
-    --ink: #f2f4f5;
-    --on-ink: #1c1d1f;
-    --muted: #a9b2b9;
-    --blue-hover: #0a78ea;
-    --link: #6db6ff;
-    --red: #ff8a80;
-    --water: #1766ac;
-    --water-tile: #203a52;
-  }
+/* The page follows the light in the yard */
+.night {
+  color-scheme: dark;
+  --page: #22262e;
+  --surface: #32363e;
+  --tile: #434851;
+  --tile-hover: #4e545e;
+  --ink: #f2f4f5;
+  --on-ink: #1d2027;
+  --muted: #c3c9ce;
+  --blue-hover: #0a78ea;
+  --link: #8ac5ff;
+  --red: #ffa299;
+  --lift: 0 1px 6px rgb(0 0 0 / 0.3);
 }
 
 * {
@@ -48,6 +48,7 @@ body {
   color: var(--ink);
   font: 1.0625rem/1.5rem -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
   -webkit-font-smoothing: antialiased;
+  transition: background-color 0.4s;
 }
 
 ul,
@@ -81,8 +82,8 @@ button:disabled {
 }
 
 h2 {
-  font-size: 1.375rem;
-  line-height: 1.75rem;
+  font-size: 1.5rem;
+  line-height: 1.875rem;
   font-weight: 700;
   letter-spacing: -0.015em;
 }
@@ -164,197 +165,324 @@ h2 {
   background: currentColor;
 }
 
-/* ---------------------------------------------------------------- layout */
-
-.page {
-  display: grid;
-  grid-template-columns: 45rem 22.5rem;
-  justify-content: center;
-  align-items: start;
-  gap: 5.5rem;
-  padding: 4.5rem 2rem;
-}
-
-.control {
-  display: grid;
-  gap: 2.25rem;
-}
-
-.side {
-  display: grid;
-  gap: 3.25rem;
-  padding-top: 1.5rem;
-}
-
-.side,
-.editor {
-  animation: appear 0.18s ease-out;
-}
-
-@keyframes appear {
-  from {
-    opacity: 0;
-    transform: translateY(0.375rem);
-  }
-}
-
 .heading {
   display: flex;
   align-items: center;
   justify-content: space-between;
 }
 
-/* ---------------------------------------------------------------- status */
+.close,
+.step__remove {
+  width: 2.75rem;
+  height: 2.75rem;
+  margin: -0.5rem -0.75rem -0.5rem 0;
+}
+
+.close::before,
+.step__remove::before {
+  content: "";
+  display: block;
+  width: 1.125rem;
+  height: 1.125rem;
+  margin: auto;
+  background: linear-gradient(var(--muted) 0 0) center / 100% 2px no-repeat, linear-gradient(var(--muted) 0 0) center / 2px 100% no-repeat;
+  rotate: 45deg;
+}
+
+/* ------------------------------------------------------------------ yard */
+
+.page {
+  position: fixed;
+  inset: 0;
+  overflow: hidden;
+}
+
+.yard {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  touch-action: none;
+  outline: none;
+  opacity: 0;
+  cursor: grab;
+}
+
+.yard:active {
+  cursor: grabbing;
+}
+
+.has-yard .yard {
+  opacity: 1;
+  transition: opacity 0.6s;
+}
+
+/* Keeps the words readable when the house comes up behind them */
+.fog {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 11rem;
+  background: linear-gradient(var(--page) 15%, color-mix(in srgb, var(--page) 82%, transparent) 50%, transparent);
+  pointer-events: none;
+}
 
 .status {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1.25rem;
-  min-height: 6.5rem;
+  position: absolute;
+  top: calc(1.75rem + env(safe-area-inset-top));
+  left: calc(2.5rem + env(safe-area-inset-left));
+  max-width: calc(100% - 28rem);
+  display: grid;
+  justify-items: start;
+  pointer-events: none;
+}
+
+.status > :not(.status__text) {
+  pointer-events: auto;
 }
 
 h1 {
-  font-size: 2.75rem;
-  line-height: 3.25rem;
+  font-size: 2.5rem;
+  line-height: 2.875rem;
   font-weight: 700;
   letter-spacing: -0.025em;
   text-wrap: balance;
 }
 
 .status p {
-  margin-top: 0.375rem;
   color: var(--muted);
   font-size: 1.25rem;
   line-height: 1.75rem;
   font-variant-numeric: tabular-nums;
 }
 
-/* ----------------------------------------------------------------- zones */
-
-.zones {
-  display: grid;
-  grid-template-columns: repeat(4, 1fr);
-  gap: 0.75rem;
+.status p.error {
+  margin-top: 0.75rem;
+  max-width: 26rem;
+  color: var(--red);
+  font-size: 1.0625rem;
+  line-height: 1.5rem;
+  font-weight: 600;
 }
+
+.status .pill {
+  min-height: 3.25rem;
+  margin-top: 1rem;
+  padding: 0 1.5rem;
+}
+
+.queue {
+  display: grid;
+  gap: 0.5rem;
+  justify-items: start;
+  max-height: 40vh;
+  margin-top: 0.75rem;
+  overflow-y: auto;
+}
+
+.queue li {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 2.75rem;
+  padding: 0 1.125rem;
+  border-radius: 1.375rem;
+  background: var(--surface);
+}
+
+.queue .link {
+  margin: 0;
+}
+
+/* ------------------------------------------------------------------ zones */
 
 .zone {
-  position: relative;
-  isolation: isolate;
-  overflow: hidden;
+  position: absolute;
+  top: 0;
+  left: 0;
   display: flex;
-  flex-direction: column;
-  justify-content: space-between;
-  align-items: flex-start;
-  height: 9.5rem;
-  padding: 1.125rem;
-  border-radius: 1.5rem;
-  background: var(--tile);
-  text-align: left;
-  transition: background-color 0.2s, box-shadow 0.12s;
+  align-items: center;
+  justify-content: center;
+  height: 2.75rem;
+  min-width: 2.75rem;
+  border-radius: 1.375rem;
+  background: var(--surface);
+  box-shadow: var(--lift);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  visibility: hidden;
+  transition: background-color 0.15s;
 }
 
-.zone:not(:disabled):hover {
-  background: var(--tile-hover);
+.has-yard .zone {
+  visibility: visible;
 }
 
-.zone[aria-pressed="true"] {
-  box-shadow: 0 0 0 3px var(--link);
+/* The line down to the sprinkler, under every button */
+.stem {
+  position: absolute;
+  top: -1px;
+  left: 0;
+  height: 2px;
+  background: var(--surface);
+  transform-origin: 0 50%;
+  pointer-events: none;
 }
 
-.zone:focus-visible {
-  outline-offset: 5px;
-}
-
-.zone--on,
-.zone--queued,
-.zone--on:not(:disabled):hover,
-.zone--queued:not(:disabled):hover {
-  background: var(--water-tile);
+.stem--blue {
+  background: var(--blue);
 }
 
 .zone__number {
-  font-size: 2.125rem;
-  line-height: 2.375rem;
-  font-weight: 600;
-  letter-spacing: -0.02em;
+  font-size: 1.125rem;
+  font-weight: 700;
 }
 
 .zone__state {
-  font-size: 0.9375rem;
-  line-height: 1.25rem;
+  display: none;
+  margin-left: 0.5rem;
+  font-size: 1rem;
+  font-weight: 500;
+}
+
+.zone--open {
+  padding: 0 1rem 0 0.9375rem;
+}
+
+.zone--open .zone__state {
+  display: inline;
+}
+
+.zone:not(:disabled):hover {
+  background: var(--tile);
+}
+
+.zone[aria-pressed="true"],
+.zone[aria-pressed="true"]:not(:disabled):hover,
+.zone--on,
+.zone--on:not(:disabled):hover {
+  background: var(--blue);
+  color: #fff;
+}
+
+.zone--on[aria-pressed="true"] {
+  box-shadow: 0 0 0 3px var(--page), 0 0 0 6px var(--blue);
+}
+
+.zone--queued .zone__number {
+  color: var(--link);
+}
+
+.zone--queued[aria-pressed="true"] .zone__number {
+  color: inherit;
+}
+
+.zone:disabled {
   color: var(--muted);
-  font-variant-numeric: tabular-nums;
 }
 
-.zone--on .zone__state,
-.zone--queued .zone__state {
-  color: var(--ink);
+.page--arranging .zone {
+  cursor: grab;
+  touch-action: none;
+}
+
+/* Without the yard, the zones are a plain grid */
+.no-yard .fog,
+.no-yard .yard,
+.no-yard #stems,
+.no-yard #arrange {
+  display: none;
+}
+
+.no-yard .zones {
+  position: absolute;
+  inset: 13rem 1.25rem 11rem;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 8rem));
+  grid-auto-rows: 4.5rem;
+  place-content: center;
+  gap: 0.75rem;
+}
+
+.no-yard .zone {
+  position: relative;
+  height: auto;
+  visibility: visible;
+  white-space: normal;
+}
+
+/* ------------------------------------------------------------------- menu */
+
+.menu {
+  position: absolute;
+  top: calc(1.75rem + env(safe-area-inset-top));
+  right: calc(2rem + env(safe-area-inset-right));
+  display: flex;
+  padding: 0.3125rem;
+  border-radius: 1.6875rem;
+  background: var(--surface);
+  box-shadow: var(--lift);
+}
+
+.menu button {
+  height: 2.75rem;
+  padding: 0 1.25rem;
+  border-radius: 1.375rem;
   font-weight: 600;
+  white-space: nowrap;
 }
 
-/* A tank that drains as the run goes on, with a moving surface */
-.zone__water {
+.menu button:hover {
+  background: var(--tile);
+}
+
+.page--arranging .menu button:not(#arrange),
+.page--panel .menu {
+  display: none;
+}
+
+.page--arranging #arrange {
+  background: var(--blue);
+  color: #fff;
+}
+
+.page--arranging .menu {
+  padding: 0;
+}
+
+/* ------------------------------------------------------------------- dock */
+
+.dock {
   position: absolute;
-  z-index: -1;
-  inset: 0;
-  background: var(--water);
-  transform: translateY(calc((1 - var(--level, 0)) * 100%));
-  opacity: 0;
-  transition: transform 1s linear, opacity 0.3s;
-}
-
-.zone--on .zone__water {
-  opacity: 1;
-}
-
-.zone__water::before {
-  content: "";
-  position: absolute;
-  left: 0;
-  bottom: calc(100% - 1px);
-  width: calc(100% + 6rem);
-  height: 0.375rem;
-  background: var(--water);
-  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 6' preserveAspectRatio='none'%3E%3Cpath d='M0 3C16 0 32 0 48 3S80 6 96 3V6H0Z'/%3E%3C/svg%3E") 0 0 / 6rem 100% repeat-x;
-  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 96 6' preserveAspectRatio='none'%3E%3Cpath d='M0 3C16 0 32 0 48 3S80 6 96 3V6H0Z'/%3E%3C/svg%3E") 0 0 / 6rem 100% repeat-x;
-}
-
-.zone--on .zone__water::before {
-  animation: ripple 3s linear infinite;
-}
-
-@keyframes ripple {
-  to {
-    transform: translateX(-6rem);
-  }
-}
-
-/* ------------------------------------------------------------------- run */
-
-.run {
+  bottom: calc(2rem + env(safe-area-inset-bottom));
+  left: 50%;
+  translate: -50% 0;
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
+  gap: 1.75rem;
+  padding: 0.5rem;
+  border-radius: 2.25rem;
+  background: var(--surface);
+  box-shadow: var(--lift);
+  animation: rise 0.22s ease-out;
 }
 
-.run .pill {
-  min-width: 12rem;
+@keyframes rise {
+  from {
+    opacity: 0;
+    transform: translateY(1rem);
+  }
 }
 
 .durations {
   display: flex;
   align-items: center;
-  gap: 0.5rem;
 }
 
 .durations button,
 .durations input {
-  width: 3.75rem;
+  width: 3.5rem;
   height: 3.5rem;
   border-radius: 1.75rem;
-  background: var(--tile);
   font-size: 1.125rem;
   font-weight: 600;
   text-align: center;
@@ -362,11 +490,11 @@ h1 {
 
 .durations #other,
 .durations input {
-  width: 5.25rem;
+  width: 5rem;
 }
 
 .durations button:hover {
-  background: var(--tile-hover);
+  background: var(--tile);
 }
 
 .durations button[aria-pressed="true"],
@@ -376,8 +504,12 @@ h1 {
 }
 
 .durations .unit {
-  margin-left: 0.25rem;
+  margin-left: 0.375rem;
   color: var(--muted);
+}
+
+.dock .pill {
+  min-width: 11.5rem;
 }
 
 input[type="number"] {
@@ -389,26 +521,26 @@ input[type="number"]::-webkit-inner-spin-button {
   display: none;
 }
 
-.control > .error {
-  margin-top: -1rem;
+/* ------------------------------------------------------------------ panel */
+
+.panel {
+  position: absolute;
+  top: calc(1.5rem + env(safe-area-inset-top));
+  right: calc(1.5rem + env(safe-area-inset-right));
+  width: 26rem;
+  max-height: calc(100% - 3rem);
+  padding: 1.75rem;
+  border-radius: 2rem;
+  background: var(--surface);
+  box-shadow: var(--lift);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  animation: rise 0.22s ease-out;
 }
 
-.queue {
-  margin-top: 0.75rem;
+#newSchedule {
+  margin-top: 1rem;
 }
-
-.queue li {
-  display: grid;
-  grid-template-columns: 11.4375rem 1fr auto;
-  align-items: center;
-  min-height: 2.75rem;
-}
-
-.queue .link {
-  margin: 0;
-}
-
-/* ------------------------------------------------------------- schedules */
 
 .schedules {
   display: grid;
@@ -459,7 +591,7 @@ input[type="number"]::-webkit-inner-spin-button {
   width: 3.5rem;
   height: 2.125rem;
   border-radius: 1.0625rem;
-  background: color-mix(in srgb, var(--muted) 55%, var(--page));
+  background: color-mix(in srgb, var(--muted) 55%, var(--surface));
   transition: background-color 0.18s;
 }
 
@@ -489,10 +621,8 @@ input[type="number"]::-webkit-inner-spin-button {
   transform: translateX(1.375rem);
 }
 
-/* --------------------------------------------------------------- history */
-
 .day {
-  margin-top: 1.125rem;
+  margin-top: 1.25rem;
 }
 
 .day h3 {
@@ -515,13 +645,12 @@ input[type="number"]::-webkit-inner-spin-button {
   margin-top: 0.75rem;
 }
 
-/* ---------------------------------------------------------------- editor */
+/* ----------------------------------------------------------------- editor */
 
 .editor {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: 1.75rem;
-  padding-top: 1.5rem;
+  gap: 1.5rem;
 }
 
 .editor input {
@@ -593,9 +722,15 @@ input[type="number"]::-webkit-inner-spin-button {
   color: var(--on-ink);
 }
 
+/* Blue is the step that the yard is showing */
+.steps .is-active .step__zones button[aria-pressed="true"] {
+  background: var(--blue);
+  color: #fff;
+}
+
 .steps {
   display: grid;
-  gap: 1.75rem;
+  gap: 1.5rem;
 }
 
 .step__head {
@@ -616,19 +751,7 @@ input[type="number"]::-webkit-inner-spin-button {
 }
 
 .step__remove {
-  width: 2.75rem;
-  height: 2.75rem;
-  margin-right: -0.875rem;
-}
-
-.step__remove::before {
-  content: "";
-  display: block;
-  width: 1rem;
-  height: 1rem;
-  margin: auto;
-  background: linear-gradient(var(--muted) 0 0) center / 100% 2px no-repeat, linear-gradient(var(--muted) 0 0) center / 2px 100% no-repeat;
-  rotate: 45deg;
+  margin: 0 -0.875rem 0 0;
 }
 
 .editor > .link {
@@ -639,7 +762,7 @@ input[type="number"]::-webkit-inner-spin-button {
   justify-self: center;
 }
 
-/* ----------------------------------------------------------- other sizes */
+/* ------------------------------------------------------------ other sizes */
 
 @media (min-width: 1800px) and (min-height: 1000px) {
   html {
@@ -647,56 +770,171 @@ input[type="number"]::-webkit-inner-spin-button {
   }
 }
 
-@media (min-width: 1080px) and (max-width: 1239px) {
-  .page {
-    grid-template-columns: minmax(0, 1fr) 20rem;
-    gap: 3rem;
+@media (max-width: 939px) {
+  .panel {
+    width: 23rem;
   }
 
-  .durations {
-    gap: 0.375rem;
+  .status {
+    left: calc(1.25rem + env(safe-area-inset-left));
+    max-width: calc(100% - 24.5rem);
   }
 
-  .durations button {
-    width: 3.25rem;
+  .menu {
+    right: calc(1.25rem + env(safe-area-inset-right));
   }
 
-  .run .pill {
-    min-width: 10.5rem;
-    padding: 0 1.25rem;
-  }
-
-  .days {
-    grid-template-columns: repeat(7, 2.5rem);
+  h1 {
+    font-size: 2rem;
+    line-height: 2.375rem;
   }
 }
 
-/* One column; the editor takes over the page */
-@media (max-width: 1079px) {
-  .page {
-    grid-template-columns: minmax(0, 45rem);
-    gap: 3rem;
-    padding-top: 2.5rem;
+/* A phone on its side */
+@media (max-height: 480px) {
+  .status,
+  .menu {
+    top: 0.75rem;
   }
 
-  .page--editing .control {
+  .fog {
+    height: 7rem;
+  }
+
+  .dock {
+    bottom: 0.75rem;
+  }
+
+  .panel {
+    top: 0.75rem;
+    right: calc(0.75rem + env(safe-area-inset-right));
+    width: 21rem;
+    max-height: calc(100% - 1.5rem);
+    padding: 1.25rem;
+  }
+
+  .status .pill {
+    margin-top: 0.5rem;
+  }
+
+  .step__zones {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+/* No room for full buttons beside a panel here, and the panel has its own */
+@media (max-height: 600px) {
+  .page--panel .zone {
+    min-width: 1.75rem;
+    height: 1.75rem;
+    padding: 0;
+    pointer-events: none;
+  }
+
+  .page--panel .zone__number {
+    font-size: 0.9375rem;
+  }
+
+  .page--panel .zone__state {
+    display: none;
+  }
+}
+
+@media (max-width: 559px), (max-width: 719px) and (orientation: portrait) {
+  .fog {
+    height: 10rem;
+  }
+
+  .status {
+    top: calc(1.25rem + env(safe-area-inset-top));
+    left: 1.25rem;
+    right: 1.25rem;
+    max-width: none;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 0.75rem;
+  }
+
+  h1 {
+    font-size: 2rem;
+    line-height: 2.375rem;
+  }
+
+  .status p {
+    font-size: 1.125rem;
+    line-height: 1.625rem;
+  }
+
+  .status .pill {
+    margin-top: 0;
+    padding: 0 1.375rem;
+    font-size: 1.0625rem;
+  }
+
+  .queue,
+  .status p.error {
+    grid-column: 1 / -1;
+  }
+
+  .queue {
+    max-height: 9.25rem;
+  }
+
+  .menu {
+    top: auto;
+    right: auto;
+    bottom: calc(1.5rem + env(safe-area-inset-bottom));
+    left: 50%;
+    translate: -50% 0;
+  }
+
+  .page--picking .menu {
     display: none;
   }
 
-  .page--editing {
-    grid-template-columns: minmax(0, 28rem);
+  .dock {
+    right: 0.75rem;
+    bottom: calc(1rem + env(safe-area-inset-bottom));
+    left: 0.75rem;
+    translate: none;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0.625rem;
+    padding: 0.625rem;
+    border-radius: 2.25rem;
   }
 
-  .side,
-  .editor {
-    padding-top: 0;
+  .durations button,
+  .durations input {
+    flex: 1;
+    min-width: 0;
+    height: 3.125rem;
+    font-size: 1.0625rem;
   }
-}
 
-@media (min-width: 720px) and (max-width: 1079px) {
-  .side {
-    grid-template-columns: 1fr 1fr;
-    align-items: start;
+  .durations #other,
+  .durations input {
+    flex: 1.4;
+  }
+
+  .durations .unit {
+    margin: 0 0.5rem 0 0.25rem;
+  }
+
+  .panel {
+    top: auto;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    width: auto;
+    height: 58%;
+    max-height: none;
+    padding: 1.5rem 1.25rem calc(1.5rem + env(safe-area-inset-bottom));
+    border-radius: 1.75rem 1.75rem 0 0;
+  }
+
+  .page--panel .queue {
+    display: none;
   }
 }
 
@@ -708,90 +946,9 @@ input[type="number"]::-webkit-inner-spin-button {
   .step__zones {
     grid-template-columns: repeat(4, minmax(0, 1fr));
   }
-}
 
-@media (max-width: 719px) {
-  .page {
-    padding: 1.75rem 1.25rem 2.5rem;
-  }
-
-  .control {
-    gap: 1.5rem;
-  }
-
-  .status {
-    min-height: 4.75rem;
-    gap: 0.75rem;
-  }
-
-  h1 {
-    font-size: 2rem;
-    line-height: 2.375rem;
-  }
-
-  .status p {
-    margin-top: 0.125rem;
-    font-size: 1.125rem;
-    line-height: 1.625rem;
-  }
-
-  .status .pill {
-    min-height: 3.25rem;
-    padding: 0 1.375rem;
-    font-size: 1.0625rem;
-  }
-
-  .zones {
-    grid-template-columns: 1fr 1fr;
-    gap: 0.625rem;
-  }
-
-  .zone {
-    height: 6rem;
-    padding: 0.875rem;
-    border-radius: 1.25rem;
-  }
-
-  .zone__number {
-    font-size: 1.75rem;
-    line-height: 2rem;
-  }
-
-  .run {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 0.75rem;
-  }
-
-  .durations {
-    gap: 0.375rem;
-  }
-
-  .durations button,
-  .durations input {
-    flex: 1;
-    min-width: 0;
-    width: auto;
-    height: 3.125rem;
-    font-size: 1.0625rem;
-  }
-
-  .durations #other,
-  .durations input {
-    flex: 1.4;
-    width: auto;
-  }
-
-  .control > .error {
-    margin-top: -0.75rem;
-  }
-
-  .queue li {
-    grid-template-columns: 1fr auto 5rem;
-  }
-
-  .queue .link {
-    text-align: right;
+  .menu button {
+    padding: 0 0.875rem;
   }
 }
 
