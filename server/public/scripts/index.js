@@ -13,6 +13,8 @@ import {
   stepsText,
   zoneName,
 } from "./format.js";
+import { placePins } from "./yard/pins.js";
+import { isNight, sceneHour } from "./yard/sun.js";
 
 const ZONES = [1, 2, 3, 4, 5, 6, 7, 8];
 const HISTORY_STEP = 40;
@@ -69,29 +71,39 @@ const state = {
   schedules: saved?.schedules ?? null,
   schedulesFresh: false, // a remembered copy can be shown, but not changed
   history: saved?.history ?? [],
-  historyShown: 6,
+  historyShown: 20,
   selected: new Set(),
   minutes: 15,
   busy: false,
+  arranging: false,
 };
+
+const narrow = matchMedia("(max-width: 559px), (max-width: 719px) and (orientation: portrait)");
+let yard = null; // the 3D scene, once it has loaded
 
 /* ----------------------------------------------------------------- zones */
 
-const tiles = new Map(
+const stems = new Map(ZONES.map((zone) => [zone, $("stems").appendChild(el("span", "stem"))]));
+const pins = new Map(
   ZONES.map((zone) => {
-    const tile = el("button", "zone");
-    const water = el("span", "zone__water");
+    const pin = el("button", "zone");
     const label = el("span", "zone__state");
-    tile.append(water, el("span", "zone__number", zone), label);
-    tile.addEventListener("click", () => {
-      if (!state.selected.delete(zone)) state.selected.add(zone);
-      showError("runError");
-      renderControl();
-    });
-    $("zones").append(tile);
-    return [zone, { tile, water, label }];
+    pin.append(el("span", "zone__number", zone), label);
+    pin.addEventListener("click", () => pick(zone));
+    $("zones").append(pin);
+    return [zone, pin];
   })
 );
+
+// While a schedule is open, the yard picks zones for the step being edited
+function pick(zone) {
+  if (state.arranging) return;
+  if (editing) return pickForStep(zone);
+  if (state.link !== "online") return;
+  if (!state.selected.delete(zone)) state.selected.add(zone);
+  showError("runError");
+  renderControl();
+}
 
 function renderControl() {
   const now = new Date();
@@ -113,19 +125,28 @@ function renderControl() {
     headline = `Starting ${lower(zoneName(queued[0].zones))}`;
     detail = `${queued[0].runTime} min`;
   }
+  if (state.arranging) {
+    headline = "Arrange sprinklers";
+    detail = "Drag each number to where it sprays";
+  } else if (editing && !running.length && $("time").value) {
+    detail = `Your yard at ${startClock($("time").value)}`;
+  }
   setText($("headline"), headline);
   setText($("detail"), detail);
-  document.title = online && onZones.length ? `${zoneName(onZones)}, ${lower(detail)}` : "Sprinklers";
+  document.title = online && onZones.length ? `${zoneName(onZones)}, ${lower(leftText(minutesLeft))}` : "Sprinklers";
 
-  $("stop").hidden = !running.length;
+  $("stop").hidden = !running.length || state.arranging;
   $("stop").disabled = state.busy;
   // Stopping lets the next run begin, so say exactly what stops
   $("stopLabel").textContent = queued.length && onZones.length === 1 ? `Stop zone ${onZones[0]}` : "Stop";
 
   const runs = lastRuns(state.history, +now);
-  for (const [zone, { tile, water, label }] of tiles) {
+  const chosen = editing ? editing.steps[editing.active].zones : state.selected;
+  const scene = {};
+  for (const [zone, pin] of pins) {
     const task = running.find((t) => t.zones.includes(zone));
     const place = queued.findIndex((t) => t.zones.includes(zone));
+    const picked = !state.arranging && chosen.has(zone);
     const left = task && remaining(task, now);
     const text = task
       ? leftText(left.minutes)
@@ -134,20 +155,27 @@ function renderControl() {
         : runs[zone]
           ? `Ran ${midSentence(day(new Date(runs[zone] * 1000), now))}`
           : "No recent run";
-    tile.classList.toggle("zone--on", Boolean(task));
-    tile.classList.toggle("zone--queued", !task && place >= 0);
-    tile.disabled = !online;
-    tile.setAttribute("aria-pressed", state.selected.has(zone));
-    tile.setAttribute("aria-label", `Zone ${zone}, ${text}`);
-    water.style.setProperty("--level", left ? left.fraction : 0);
-    setText(label, text);
+    const busy = Boolean(task) || place >= 0;
+    pin.classList.toggle("zone--on", Boolean(task));
+    pin.classList.toggle("zone--queued", !task && place >= 0);
+    // The last run only matters for the one zone being looked at
+    pin.classList.toggle("zone--open", !state.arranging && (busy || (picked && chosen.size === 1 && !editing)));
+    pin.disabled = !online && !editing && !state.arranging;
+    pin.setAttribute("aria-pressed", picked);
+    pin.setAttribute("aria-label", `Zone ${zone}, ${text}`);
+    setText(pin.lastChild, task && left.minutes ? `${left.minutes} min` : text);
+    stems.get(zone).classList.toggle("stem--blue", Boolean(task) || picked);
+    scene[zone] = { running: Boolean(task), waiting: !task && place >= 0, picked };
   }
+  showYard(scene, now);
 
   for (const button of $("durations").querySelectorAll("[data-minutes]")) {
     button.setAttribute("aria-pressed", $("otherMinutes").hidden && state.minutes === Number(button.dataset.minutes));
   }
 
   const picked = [...state.selected];
+  $("dock").hidden = !picked.length || Boolean(editing) || state.arranging;
+  $("page").classList.toggle("page--picking", !$("dock").hidden);
   $("start").disabled = !online || !picked.length || !state.minutes || state.busy;
   $("start").textContent = !picked.length
     ? "Pick a zone"
@@ -157,7 +185,7 @@ function renderControl() {
         ? `Start ${picked.length} zones`
         : `Start ${lower(zoneName(picked))}`;
 
-  $("next").hidden = !queued.length;
+  $("queue").hidden = !queued.length || state.arranging;
   renderQueue(queued);
 }
 
@@ -173,7 +201,7 @@ function renderQueue(queued) {
         const remove = el("button", "link", "Remove");
         remove.setAttribute("aria-label", `Remove ${lower(zoneName(task.zones))}`);
         remove.addEventListener("click", () => removeTasks([task]));
-        row.append(el("span", "queue__zone", zoneName(task.zones)), el("span", "muted", `${task.runTime} min`), remove);
+        row.append(el("span", "", `${zoneName(task.zones)} next, ${task.runTime} min`), remove);
         return row;
       })
     );
@@ -246,6 +274,183 @@ const removeTasks = (tasks) =>
 
 $("stop").addEventListener("click", () => removeTasks(splitTasks(state.tasks).running));
 
+/* ------------------------------------------------------------------- yard */
+
+// The yard is shown at the time of day it is now, or when the open schedule starts
+function shownTime(now) {
+  const [hours, minutes] = (editing && $("time").value ? $("time").value : "").split(":").map(Number);
+  if (!Number.isInteger(minutes)) return now;
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate(), hours, minutes);
+}
+
+let sceneShown = "";
+let known = false; // whether the first list of tasks has arrived
+function showYard(scene, now) {
+  const hour = sceneHour(shownTime(now), yard?.place);
+  document.body.classList.toggle("night", isNight(hour));
+  if (!yard) return;
+  findWalls();
+  yard.setHour(hour);
+  yard.setView(state.arranging ? "plan" : panel ? "whole" : "follow");
+  const key = JSON.stringify(scene);
+  if (key !== sceneShown) yard.show(scene, !known);
+  sceneShown = key;
+  if (state.link !== "connecting") known = true;
+}
+
+// The part of the screen that no control covers
+function freeSpace() {
+  const { clientWidth: width, clientHeight: height } = $("yard");
+  if (narrow.matches) {
+    const sheet = panel ? $("panel").offsetHeight : 0;
+    return { top: sheet ? 92 : 128, right: 10, bottom: sheet ? sheet + 8 : 164, left: 10, width, height };
+  }
+  const short = height <= 480; // a phone on its side
+  return {
+    top: short ? 64 : 104,
+    right: panel ? $("panel").offsetWidth + (short ? 24 : 48) : 40,
+    bottom: short ? (panel ? 16 : 88) : 132,
+    left: short ? 20 : 40,
+    width,
+    height,
+  };
+}
+
+function fitYard() {
+  if (!yard) return;
+  const { top, right, bottom, left } = freeSpace();
+  yard.setInset({ top, right, bottom, left });
+}
+
+let walls = [];
+function findWalls() {
+  // The controls stack up from the edges, so each one counts all the way to the top left
+  walls = ["detail", "stop", "queue", "runError"].flatMap((id) => {
+    const { width, right, bottom } = $(id).getBoundingClientRect();
+    return width ? { x: right / 2, y: bottom / 2, width: right, height: bottom } : [];
+  });
+}
+
+async function startYard() {
+  // Zones can always be picked, even if the yard is slow or can't be drawn here
+  const plain = setTimeout(() => document.body.classList.add("no-yard"), 6000);
+  try {
+    const [{ openYard }, spots] = await Promise.all([
+      import("./yard/scene.js"),
+      api("GET", "yard").catch(() => ({})),
+    ]);
+    const scene = await openYard($("yard"), {
+      house: document.body.dataset.house || undefined,
+      spots,
+      hour: sceneHour(shownTime(new Date())),
+    });
+    scene.onDraw(() => {
+      const { top, right, bottom, left, width, height } = freeSpace();
+      placePins(scene, pins, stems, { top, left: left - 4, right: width - right + 4, bottom: height - bottom + 24 }, walls);
+    });
+    yard = scene;
+    for (const zone of ZONES) savedSpots.set(zone, yard.spot(zone));
+    clearTimeout(plain);
+    document.body.classList.remove("no-yard");
+    document.body.classList.add("has-yard");
+    fitYard();
+    renderControl();
+    yard.resize();
+  } catch (error) {
+    console.error(error);
+    clearTimeout(plain);
+    document.body.classList.add("no-yard");
+  }
+}
+
+// Phones drop the drawing of pages left in the background
+$("yard").addEventListener("webglcontextlost", () => {
+  if (state.arranging) setArranging(false);
+  yard = null;
+  document.body.classList.remove("has-yard");
+  document.body.classList.add("no-yard");
+});
+$("yard").addEventListener("webglcontextrestored", () => editing || location.reload());
+
+addEventListener("resize", () => {
+  fitYard();
+  yard?.resize();
+});
+
+// A tap on the grass picks the sprinkler there. A drag turns the view.
+let pressed = null;
+$("yard").addEventListener("pointerdown", ({ clientX, clientY }) => (pressed = { clientX, clientY }));
+$("yard").addEventListener("click", ({ clientX, clientY }) => {
+  if (!yard || !pressed || Math.hypot(clientX - pressed.clientX, clientY - pressed.clientY) > 6) return;
+  const zone = yard.zoneAt(clientX, clientY);
+  if (zone) pick(zone);
+});
+
+function setArranging(on) {
+  state.arranging = on;
+  state.selected.clear();
+  showError("runError");
+  $("arrange").textContent = on ? "Done" : "Arrange";
+  $("page").classList.toggle("page--arranging", on);
+  renderControl();
+}
+$("arrange").addEventListener("click", () => setArranging(!state.arranging));
+
+const savedSpots = new Map(); // where the server has each zone
+function saveSpot(zone) {
+  const spot = yard.spot(zone);
+  save("PUT", "yard", { zone, x: spot[0], z: spot[1] }).then(
+    () => {
+      savedSpots.set(zone, spot);
+      showError("runError");
+    },
+    (error) => {
+      console.error(error);
+      // If it has moved again since, that newer place is still being saved
+      if (yard?.spot(zone).join() === spot.join()) yard.moveSpot(zone, ...savedSpots.get(zone));
+      showError("runError", "That didn\u2019t save. Try again.");
+    }
+  );
+}
+
+for (const [zone, pin] of pins) {
+  // Letting go after a drag counts as a click, even if arranging ended meanwhile
+  let dragged = false;
+  pin.addEventListener("click", (event) => dragged && event.detail && event.stopImmediatePropagation(), { capture: true });
+  pin.addEventListener("pointerdown", (event) => {
+    dragged = state.arranging;
+    if (!state.arranging || !yard) return;
+    event.preventDefault();
+    pin.focus();
+    pin.setPointerCapture(event.pointerId);
+    const before = yard.spot(zone);
+    const { foot } = yard.screenAt(zone);
+    const box = $("yard").getBoundingClientRect();
+    const offset = { x: foot.x + box.left - event.clientX, y: foot.y + box.top - event.clientY };
+    const move = ({ clientX, clientY }) => {
+      const point = yard?.groundAt(clientX + offset.x, clientY + offset.y);
+      if (point) yard.moveSpot(zone, point.x, point.z);
+    };
+    const end = () => {
+      pin.removeEventListener("pointermove", move);
+      pin.removeEventListener("pointerup", end);
+      pin.removeEventListener("pointercancel", end);
+      if (yard && yard.spot(zone).join() !== before.join()) saveSpot(zone);
+    };
+    pin.addEventListener("pointermove", move);
+    pin.addEventListener("pointerup", end);
+    pin.addEventListener("pointercancel", end);
+  });
+  pin.addEventListener("keydown", (event) => {
+    const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[event.key];
+    if (!state.arranging || !yard || !step) return;
+    event.preventDefault();
+    const before = yard.spot(zone);
+    yard.moveSpot(zone, before[0] + step[0] * 0.25, before[1] + step[1] * 0.25);
+    saveSpot(zone);
+  });
+}
+
 /* ------------------------------------------------------------- schedules */
 
 function renderSchedules() {
@@ -281,7 +486,7 @@ function renderSchedules() {
       return row;
     })
   );
-  if (!list.length) $("schedules").append(el("li", "muted", "None yet"));
+  if (!list.length) $("schedules").append(el("li", "muted", "Nothing scheduled"));
   if (focused) document.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
 }
 
@@ -342,7 +547,7 @@ $("more").addEventListener("click", () => {
 
 /* ---------------------------------------------------------------- editor */
 
-let editing = null; // { id, steps }, a new object each time the editor opens
+let editing = null; // { id, steps, active }, a new object each time the editor opens
 
 // A slow save may finish after the editor was closed or moved on to another schedule
 async function finish(work, failure) {
@@ -351,7 +556,7 @@ async function finish(work, failure) {
   try {
     await work();
     await refreshSchedules();
-    if (editing === session) navigate("/");
+    if (editing === session) navigate("/schedules");
   } catch (error) {
     console.error(error);
     if (editing === session) setSaving(false);
@@ -375,6 +580,7 @@ $("days").append(
 function openEditor(id, schedule) {
   editing = {
     id,
+    active: 0,
     steps: schedule?.tasks.map((task) => ({ zones: new Set(task.zones), minutes: task.runTime })) ?? [
       { zones: new Set(), minutes: 15 },
     ],
@@ -390,29 +596,52 @@ function openEditor(id, schedule) {
   setSaving(false);
   showError("editorError");
   renderSteps();
-  $("page").classList.add("page--editing");
-  $("editor").hidden = false;
-  $("side").hidden = true;
-  if (matchMedia("(max-width: 1079px)").matches) scrollTo(0, 0);
+  showPanel("editor");
   if (!id && matchMedia("(hover: hover)").matches) $("name").focus();
 }
 
-function closeEditor() {
-  editing = null;
-  $("page").classList.remove("page--editing");
-  $("editor").hidden = true;
-  $("side").hidden = false;
+let panel = null; // editor, schedules, history or nothing
+function showPanel(name) {
+  if (name && state.arranging) setArranging(false);
+  if (name !== "editor") editing = null;
+  panel = name;
+  for (const [id, own] of [["editor", "editor"], ["schedulesPanel", "schedules"], ["historyPanel", "history"]]) {
+    $(id).hidden = own !== name;
+  }
+  $("panel").hidden = !name;
+  $("panel").scrollTop = 0;
+  $("page").classList.toggle("page--panel", Boolean(name));
+  $("openSchedules").setAttribute("aria-expanded", name === "schedules" || name === "editor");
+  $("openHistory").setAttribute("aria-expanded", name === "history");
+  fitYard();
+  renderControl();
+}
+
+function pickForStep(zone) {
+  const { zones } = editing.steps[editing.active];
+  if (!zones.delete(zone)) zones.add(zone);
+  showError("editorError");
+  renderSteps();
+}
+
+function setActive(index) {
+  if (editing.active === index) return;
+  editing.active = index;
+  [...$("steps").children].forEach((row, i) => row.classList.toggle("is-active", i === index));
+  renderControl();
 }
 
 function renderSteps() {
+  editing.active = Math.min(editing.active, editing.steps.length - 1);
+  const focused = document.activeElement?.dataset?.key;
+  $("steps").classList.toggle("steps--many", editing.steps.length > 1);
   $("steps").replaceChildren(
     ...editing.steps.map((step, index) => {
-      const row = el("li");
+      const row = el("li", index === editing.active ? "is-active" : "");
+      row.addEventListener("pointerdown", () => setActive(index));
+      row.addEventListener("focusin", () => setActive(index));
       const title = el("span", "step__title");
-      const setTitle = () => {
-        title.textContent = step.zones.size ? zoneName(step.zones) : "Pick zones";
-      };
-      setTitle();
+      title.textContent = step.zones.size ? zoneName(step.zones) : "Pick zones";
 
       const minutes = el("input");
       Object.assign(minutes, { type: "number", inputMode: "numeric", min: 1, max: 999, step: 1, value: step.minutes || "" });
@@ -440,21 +669,22 @@ function renderSteps() {
         button.setAttribute("aria-label", `Zone ${zone}`);
         button.setAttribute("aria-pressed", step.zones.has(zone));
         button.addEventListener("click", () => {
-          if (!step.zones.delete(zone)) step.zones.add(zone);
-          button.setAttribute("aria-pressed", step.zones.has(zone));
-          setTitle();
-          showError("editorError");
+          editing.active = index;
+          pickForStep(zone);
         });
+        button.dataset.key = `step-${index}-${zone}`;
         zones.append(button);
       }
       row.append(head, zones);
       return row;
     })
   );
+  if (focused) $("steps").querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
+  renderControl();
 }
 
 $("addStep").addEventListener("click", () => {
-  editing.steps.push({ zones: new Set(), minutes: 15 });
+  editing.active = editing.steps.push({ zones: new Set(), minutes: 15 }) - 1;
   renderSteps();
 });
 
@@ -509,8 +739,17 @@ $("delete").addEventListener("click", () => {
   finish(() => save("DELETE", "schedules/delete", { id }), `${name} didn\u2019t delete. Try again.`);
 });
 
+$("time").addEventListener("input", renderControl);
 $("newSchedule").addEventListener("click", () => navigate("/create-schedule"));
-$("cancel").addEventListener("click", () => navigate("/"));
+$("cancel").addEventListener("click", () => navigate("/schedules"));
+$("openSchedules").addEventListener("click", () => navigate(panel === "schedules" ? "/" : "/schedules"));
+$("openHistory").addEventListener("click", () => navigate(panel === "history" ? "/" : "/history"));
+for (const button of document.querySelectorAll(".close")) button.addEventListener("click", () => navigate("/"));
+addEventListener("keydown", ({ key }) => {
+  if (key !== "Escape") return;
+  if (state.arranging) setArranging(false);
+  else if (panel) navigate(panel === "editor" ? "/schedules" : "/");
+});
 
 /* ------------------------------------------------------------ navigation */
 
@@ -525,7 +764,8 @@ function route() {
     const id = new URLSearchParams(location.search).get("id");
     if (state.schedulesFresh && Object.hasOwn(state.schedules, id)) return openEditor(id, state.schedules[id]);
   }
-  closeEditor();
+  if (["/schedules", "/edit-schedule"].includes(location.pathname)) return showPanel("schedules");
+  showPanel(location.pathname === "/history" ? "history" : null);
 }
 
 addEventListener("popstate", route);
@@ -593,10 +833,10 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden) refresh();
 });
 
-renderControl();
 renderSchedules();
 renderHistory();
 route();
+startYard();
 // A link straight to a schedule may have to wait for it to load
 refreshSchedules().then(() => editing || route());
 refreshTasks();

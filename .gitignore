@@ -2,3 +2,4 @@
 ArduinoOutput/
 .env
 node_modules/
+server/data/house/
