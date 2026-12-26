@@ -12,6 +12,13 @@
       { "imports": { "three": "/three/build/three.module.js", "three/addons/": "/three/examples/jsm/" } }
     </script>
     <script src="/scripts/index.js" type="module"></script>
+    <link rel="modulepreload" href="/three/build/three.module.js" />
+    <link rel="modulepreload" href="/three/build/three.core.js" />
+    <link rel="modulepreload" href="/scripts/yard/scene.js" />
+    <link rel="modulepreload" href="<%= house || '/scripts/yard/sample.js' %>" />
+    <% if (geometry) { %>
+      <link rel="preload" as="fetch" href="<%= geometry %>" crossorigin fetchpriority="low" />
+    <% } %>
   </head>
   <body data-house="<%= house %>">
     <main class="page" id="page">

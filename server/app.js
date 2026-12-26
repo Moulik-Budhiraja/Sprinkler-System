@@ -10,6 +10,7 @@ import { v4 as uuid4 } from "uuid";
 import { includesRuns, logHistory, readData, updateData } from "./helpers.js";
 import { checkFrom, dueStart } from "./schedule.js";
 import { savePath } from "./constants.js";
+import { threeModules } from "./modules.js";
 import dotenv from "dotenv";
 dotenv.config();
 
@@ -100,21 +101,22 @@ if (existsSync(savePath)) {
 
 app.use(compression());
 app.use(express.static(path.join(__dirname, "/public")));
-app.use("/three", express.static(path.join(__dirname, "node_modules/three"), { maxAge: "7d" }));
+app.use("/three", threeModules(path.join(__dirname, "node_modules/three")));
 
 // A 3D model of the real house can sit next to the data. Its address changes when any of
 // its files do, so browsers can keep it.
 const housePath = path.resolve(path.dirname(savePath), "house");
 app.use("/house/:version", express.static(housePath, { maxAge: "365d", immutable: true }));
 
-async function houseUrl() {
-  if (!existsSync(path.join(housePath, "house.js"))) return "";
+async function houseAssets() {
+  if (!existsSync(path.join(housePath, "house.js"))) return { house: "", geometry: "" };
+  const files = (await fs.readdir(housePath, { recursive: true })).sort();
+  const stats = await Promise.all(files.map((name) => fs.stat(path.join(housePath, name))));
   const version = createHash("sha256");
-  for (const name of (await fs.readdir(housePath, { recursive: true })).sort()) {
-    const { mtimeMs, size } = await fs.stat(path.join(housePath, name));
-    version.update(`${name} ${mtimeMs} ${size}\n`);
-  }
-  return `/house/${version.digest("hex").slice(0, 12)}/house.js`;
+  files.forEach((name, i) => version.update(`${name} ${stats[i].mtimeMs} ${stats[i].size}\n`));
+  const base = `/house/${version.digest("hex").slice(0, 12)}/`;
+  // Some houses draw their own shapes. Others fetch a ready-made mesh.
+  return { house: base + "house.js", geometry: files.includes("yard.gz") ? base + "yard.gz" : "" };
 }
 
 app.use(bodyParser.json());
@@ -123,7 +125,7 @@ app.set("view engine", "ejs");
 
 // One page; these paths only decide what it opens on
 app.get(["/", "/quick-task", "/schedules", "/history", "/create-schedule", "/edit-schedule"], guard(async (req, res) => {
-  res.render("index", { house: await houseUrl() });
+  res.render("index", await houseAssets());
 }));
 
 // Where each zone's sprinkler is in the yard, for the zones that were moved

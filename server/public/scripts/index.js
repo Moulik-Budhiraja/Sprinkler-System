@@ -69,7 +69,7 @@ const state = {
   link: "connecting", // connecting, online or offline
   tasks: [],
   schedules: saved?.schedules ?? null,
-  schedulesFresh: false, // a remembered copy can be shown, but not changed
+  confirmedSchedules: null, // a remembered copy can be shown, but not changed
   history: saved?.history ?? [],
   historyShown: 20,
   selected: new Set(),
@@ -136,12 +136,13 @@ function renderControl() {
   }
   setText($("headline"), headline);
   setText($("detail"), detail);
-  document.title = online && onZones.length ? `${zoneName(onZones)}, ${lower(leftText(minutesLeft))}` : "Sprinklers";
+  const title = online && onZones.length ? `${zoneName(onZones)}, ${lower(leftText(minutesLeft))}` : "Sprinklers";
+  if (document.title !== title) document.title = title;
 
   $("stop").hidden = !running.length || state.arranging;
   $("stop").disabled = state.busy;
   // Stopping lets the next run begin, so say exactly what stops
-  $("stopLabel").textContent = queued.length && onZones.length === 1 ? `Stop zone ${onZones[0]}` : "Stop";
+  setText($("stopLabel"), queued.length && onZones.length === 1 ? `Stop zone ${onZones[0]}` : "Stop");
 
   const runs = lastRuns(state.history, +now);
   const chosen = editing ? editing.steps[editing.active].zones : state.selected;
@@ -171,7 +172,6 @@ function renderControl() {
     stems.get(zone).classList.toggle("stem--blue", Boolean(task) || picked);
     scene[zone] = { running: Boolean(task), waiting: !task && place >= 0, picked };
   }
-  showYard(scene, now);
 
   for (const button of $("durations").querySelectorAll("[data-minutes]")) {
     button.setAttribute("aria-pressed", $("otherMinutes").hidden && state.minutes === Number(button.dataset.minutes));
@@ -181,16 +181,19 @@ function renderControl() {
   $("dock").hidden = !picked.length || Boolean(editing) || state.arranging;
   $("page").classList.toggle("page--picking", !$("dock").hidden);
   $("start").disabled = !online || !picked.length || !state.minutes || state.busy;
-  $("start").textContent = !picked.length
+  const start = !picked.length
     ? "Pick a zone"
     : !state.minutes
       ? "Enter minutes"
       : picked.length > 3
         ? `Start ${picked.length} zones`
         : `Start ${lower(zoneName(picked))}`;
+  setText($("start"), start);
 
   $("queue").hidden = !queued.length || state.arranging;
   renderQueue(queued);
+  // Measure the space for pins after all the controls are in place.
+  showYard(scene, now);
 }
 
 // Rows are only rebuilt when the queue changes, so Remove keeps keyboard focus
@@ -294,6 +297,7 @@ function showYard(scene, now) {
   document.body.classList.toggle("night", isNight(hour));
   if (!yard) return;
   findWalls();
+  if (panel === "schedules" || panel === "editor") yard.place.prepareDaylight?.();
   yard.setHour(hour);
   yard.setView(state.arranging ? "plan" : panel ? "whole" : "follow");
   const key = JSON.stringify(scene);
@@ -326,11 +330,12 @@ function fitYard() {
   yard.setInset({ top, right, bottom, left });
 }
 
+const controls = ["detail", "stop", "queue", "runError"].map($);
 let walls = [];
 function findWalls() {
   // The controls stack up from the edges, so each one counts all the way to the top left
-  walls = ["detail", "stop", "queue", "runError"].flatMap((id) => {
-    const { width, right, bottom } = $(id).getBoundingClientRect();
+  walls = controls.flatMap((control) => {
+    const { width, right, bottom } = control.getBoundingClientRect();
     return width ? { x: right / 2, y: bottom / 2, width: right, height: bottom } : [];
   });
 }
@@ -346,12 +351,23 @@ async function startYard() {
     const scene = await openYard($("yard"), {
       house: document.body.dataset.house || undefined,
       spots,
-      hour: sceneHour(shownTime(new Date())),
+      time: shownTime(new Date()),
     });
-    scene.onDraw(() => {
+    const positionPins = () => {
       const { top, right, bottom, left, width, height } = freeSpace();
       placePins(scene, pins, stems, { top, left: left - 4, right: width - right + 4, bottom: height - bottom + 10 }, walls);
-    });
+    };
+    scene.onDraw(positionPins);
+    // A countdown can get wider while the camera is still. Positioning pins only
+    // transforms them, so it never changes the dimensions being observed here.
+    if (typeof ResizeObserver !== "undefined") {
+      const observer = new ResizeObserver(() => {
+        findWalls();
+        positionPins();
+      });
+      for (const node of [...pins.values(), $("headline"), ...controls]) observer.observe(node, { box: "border-box" });
+      $("yard").addEventListener("webglcontextlost", () => observer.disconnect(), { once: true });
+    }
     yard = scene;
     for (const zone of ZONES) savedSpots.set(zone, yard.placed(zone) ? yard.spot(zone) : null);
     clearTimeout(plain);
@@ -374,10 +390,12 @@ $("yard").addEventListener("webglcontextlost", () => {
   yard = null;
   document.body.classList.remove("has-yard");
   document.body.classList.add("no-yard");
+  renderControl();
 });
 $("yard").addEventListener("webglcontextrestored", () => editing || location.reload());
 
 addEventListener("resize", () => {
+  if (yard) findWalls();
   fitYard();
   yard?.resize();
 });
@@ -486,7 +504,7 @@ function renderSchedules() {
       toggle.setAttribute("role", "switch");
       toggle.setAttribute("aria-checked", schedule.enabled);
       toggle.setAttribute("aria-label", schedule.name || "Untitled");
-      toggle.disabled = !state.schedulesFresh;
+      toggle.disabled = !state.confirmedSchedules;
       toggle.addEventListener("click", () => setEnabled(id, !schedule.enabled));
       row.append(open, toggle);
       return row;
@@ -770,7 +788,7 @@ function route() {
   if (location.pathname === "/create-schedule") return openEditor(null, null);
   if (location.pathname === "/edit-schedule") {
     const id = new URLSearchParams(location.search).get("id");
-    if (state.schedulesFresh && Object.hasOwn(state.schedules, id)) return openEditor(id, state.schedules[id]);
+    if (state.confirmedSchedules && Object.hasOwn(state.schedules, id)) return openEditor(id, state.schedules[id]);
   }
   if (["/schedules", "/edit-schedule"].includes(location.pathname)) return showPanel("schedules");
   showPanel(location.pathname === "/history" ? "history" : null);
@@ -796,11 +814,17 @@ function latest(load, apply) {
   };
 }
 
+// An unchanged poll should leave the controls, lists and local storage alone.
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
 const refreshTasks = latest(
   () => api("GET", "tasks"),
   (data, failed) => {
-    state.link = failed ? "offline" : "online";
-    state.tasks = data?.tasks ?? [];
+    const link = failed ? "offline" : "online";
+    const tasks = data?.tasks ?? [];
+    if (state.link === link && same(state.tasks, tasks)) return;
+    state.link = link;
+    state.tasks = tasks;
     renderControl();
   }
 );
@@ -809,8 +833,9 @@ const refreshSchedules = latest(
   () => api("GET", "schedules"),
   (data, failed) => {
     if (failed || saving) return; // a change on its way is newer, and refreshes when done
-    state.schedules = data;
-    state.schedulesFresh = true;
+    // Always confirm the initial cache and any optimistic toggle, even if the values match.
+    if (state.schedules === state.confirmedSchedules && same(state.schedules, data)) return;
+    state.schedules = state.confirmedSchedules = data;
     remember();
     renderSchedules();
     renderControl();
@@ -820,7 +845,7 @@ const refreshSchedules = latest(
 const refreshHistory = latest(
   () => api("GET", "history?limit=250"),
   (data, failed) => {
-    if (failed) return;
+    if (failed || same(state.history, data)) return;
     state.history = data;
     remember();
     renderHistory();
@@ -837,8 +862,32 @@ async function poll() {
   }
 }
 
+// The sun and schedule change on the minute. A run can start at any second.
+let lastTick = Date.now();
+const localDay = (date) => date.toDateString() + date.getTimezoneOffset();
+let shownDay = localDay(new Date(lastTick));
+function tick() {
+  const now = Date.now();
+  const today = localDay(new Date(now));
+  const dayChanged = today !== shownDay;
+  const historyChanged =
+    dayChanged || state.history.some(({ timestamp }) => (timestamp * 1000 > now) !== (timestamp * 1000 > lastTick));
+  if (dayChanged) renderSchedules();
+  if (historyChanged) renderHistory();
+  if (
+    historyChanged ||
+    Math.floor(now / 60000) !== Math.floor(lastTick / 60000) ||
+    state.tasks.some((task) => task.startTime && remaining(task, now).minutes !== remaining(task, lastTick).minutes)
+  ) renderControl();
+  shownDay = today;
+  lastTick = now;
+}
+
 document.addEventListener("visibilitychange", () => {
-  if (!document.hidden) refresh();
+  if (!document.hidden) {
+    tick();
+    refresh();
+  }
 });
 
 renderSchedules();
@@ -849,5 +898,5 @@ startYard();
 refreshSchedules().then(() => editing || route());
 refreshTasks();
 refreshHistory();
-setInterval(renderControl, 1000);
+setInterval(tick, 1000);
 poll();
