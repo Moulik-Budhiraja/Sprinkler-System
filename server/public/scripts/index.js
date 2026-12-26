@@ -349,6 +349,7 @@ async function startYard() {
       placePins(scene, pins, stems, { top, left: left - 4, right: width - right + 4, bottom: height - bottom + 24 }, walls);
     });
     yard = scene;
+    for (const zone of ZONES) savedSpots.set(zone, yard.spot(zone));
     clearTimeout(plain);
     document.body.classList.remove("no-yard");
     document.body.classList.add("has-yard");
@@ -394,13 +395,18 @@ function setArranging(on) {
 }
 $("arrange").addEventListener("click", () => setArranging(!state.arranging));
 
-function saveSpot(zone, before) {
-  const [x, z] = yard.spot(zone);
-  save("PUT", "yard", { zone, x, z }).then(
-    () => showError("runError"),
+const savedSpots = new Map(); // where the server has each zone
+function saveSpot(zone) {
+  const spot = yard.spot(zone);
+  save("PUT", "yard", { zone, x: spot[0], z: spot[1] }).then(
+    () => {
+      savedSpots.set(zone, spot);
+      showError("runError");
+    },
     (error) => {
       console.error(error);
-      yard.moveSpot(zone, ...before);
+      // If it has moved again since, that newer place is still being saved
+      if (yard?.spot(zone).join() === spot.join()) yard.moveSpot(zone, ...savedSpots.get(zone));
       showError("runError", "That didn\u2019t save. Try again.");
     }
   );
@@ -424,7 +430,7 @@ for (const [zone, pin] of pins) {
       pin.removeEventListener("pointermove", move);
       pin.removeEventListener("pointerup", end);
       pin.removeEventListener("pointercancel", end);
-      if (yard.spot(zone).join() !== before.join()) saveSpot(zone, before);
+      if (yard.spot(zone).join() !== before.join()) saveSpot(zone);
     };
     pin.addEventListener("pointermove", move);
     pin.addEventListener("pointerup", end);
@@ -436,7 +442,7 @@ for (const [zone, pin] of pins) {
     event.preventDefault();
     const before = yard.spot(zone);
     yard.moveSpot(zone, before[0] + step[0] * 0.25, before[1] + step[1] * 0.25);
-    saveSpot(zone, before);
+    saveSpot(zone);
   });
 }
 

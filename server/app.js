@@ -4,7 +4,8 @@ import compression from "compression";
 import path from "path";
 import { fileURLToPath } from "url";
 import fs from "fs/promises";
-import { existsSync, statSync } from "fs";
+import { existsSync } from "fs";
+import { createHash } from "crypto";
 import { v4 as uuid4 } from "uuid";
 import { includesRuns, logHistory, readData, updateData } from "./helpers.js";
 import { checkFrom, dueStart } from "./schedule.js";
@@ -101,14 +102,19 @@ app.use(compression());
 app.use(express.static(path.join(__dirname, "/public")));
 app.use("/three", express.static(path.join(__dirname, "node_modules/three"), { maxAge: "7d" }));
 
-// A 3D model of the real house can sit next to the data. Its address changes when it does,
-// so browsers can keep it.
+// A 3D model of the real house can sit next to the data. Its address changes when any of
+// its files do, so browsers can keep it.
 const housePath = path.resolve(path.dirname(savePath), "house");
 app.use("/house/:version", express.static(housePath, { maxAge: "365d", immutable: true }));
 
-function houseUrl() {
-  const file = path.join(housePath, "house.js");
-  return existsSync(file) ? `/house/${Math.floor(statSync(file).mtimeMs)}/house.js` : "";
+async function houseUrl() {
+  if (!existsSync(path.join(housePath, "house.js"))) return "";
+  const version = createHash("sha256");
+  for (const name of (await fs.readdir(housePath, { recursive: true })).sort()) {
+    const { mtimeMs, size } = await fs.stat(path.join(housePath, name));
+    version.update(`${name} ${mtimeMs} ${size}\n`);
+  }
+  return `/house/${version.digest("hex").slice(0, 12)}/house.js`;
 }
 
 app.use(bodyParser.json());
@@ -116,9 +122,9 @@ app.use(bodyParser.json());
 app.set("view engine", "ejs");
 
 // One page; these paths only decide what it opens on
-app.get(["/", "/quick-task", "/schedules", "/history", "/create-schedule", "/edit-schedule"], (req, res) => {
-  res.render("index", { house: houseUrl() });
-});
+app.get(["/", "/quick-task", "/schedules", "/history", "/create-schedule", "/edit-schedule"], guard(async (req, res) => {
+  res.render("index", { house: await houseUrl() });
+}));
 
 // Where each zone's sprinkler is in the yard, for the zones that were moved
 app.get("/api/yard", guard(async (req, res) => {
