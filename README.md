@@ -46,6 +46,8 @@ Open the page and use Arrange to drag each zone to where its sprinkler is.
 
 The yard shows a plain house. To show your own, put a `house.js` in a `house` folder next to `data.json`. It should export `makeWorld(renderer, base)` and return the same things as [sample.js](server/public/scripts/yard/sample.js). Images and other files can go in the same folder.
 
+If your model loads a mesh from `yard.gz`, the page starts fetching it alongside the scripts. Models that load different lighting for each time of day can provide `prepareDaylight()`. The app calls it when showing schedules or the editor, so the model can fetch those previews on demand.
+
 ### ESP32
 
 1. Wire the relay board to the ESP32 as defined by the pin-outs in `microcontroller/microcontroller.ino`

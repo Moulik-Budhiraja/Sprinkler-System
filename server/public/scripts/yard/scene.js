@@ -1,5 +1,6 @@
 import * as T from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { sceneHour } from "./sun.js";
 import { behind, HEADS, makeSpray, TURNING } from "./water.js";
 
 const ZONES = 8;
@@ -26,50 +27,63 @@ float blend(float a,float b){float h=max(1.4-abs(a-b),0.)/1.4;return min(a,b)-h*
 float noise(vec2 p){vec2 i=floor(p),f=fract(p);f=f*f*(3.-2.*f);return mix(mix(hash(i),hash(i+vec2(1,0)),f.x),mix(hash(i+vec2(0,1)),hash(i+vec2(1,1)),f.x),f.y);}
 void main(){
  vec3 c=texture2D(frame,at).rgb;
+ if(count==0){gl_FragColor=vec4(c,1.);return;}
  float z=texture2D(sceneDepth,at).x;
  vec4 q=unproject*vec4(vec3(at,z)*2.-1.,1.);
  vec3 p=q.xyz/q.w;
  vec3 dx=dFdx(p),dy=dFdy(p);
  vec3 n=normalize(cross(dx,dy));
  float pixel=max(length(dx.xz),length(dy.xz));
- if(count>0&&z<1.&&p.y<ground+.46&&abs(n.y)>.6&&pixel<.5){
+ if(z<1.&&p.y<ground+.46&&abs(n.y)>.6&&pixel<.5){
   float wet=0.,rain=0.,ring=0.,fill=0.;
-  float edge[${ZONES}],size[${ZONES}]; vec2 side[${ZONES}];
-  for(int i=0;i<${ZONES};i++)edge[i]=99.;
-  for(int i=0;i<count;i++){
-   vec2 away=p.xz-spots[i].xy;
-   int zone=int(spots[i].w);
-   float d=length(away)-spots[i].z;
-   if(d<edge[zone]){side[zone]=away;size[zone]=spots[i].z;}
-   edge[zone]=blend(edge[zone],d);
-  }
   float rough=(noise(p.xz*2.3)-.5)*.7;
-  for(int i=0;i<${ZONES};i++){
-   float d=edge[i],r=size[i];
+  // Each row is contiguous. Finish it before looking at the next one so
+  // every fragment only keeps the distance and direction of one zone.
+  int i=0;
+  while(i<count){
+   vec4 spot=spots[i++];
+   int zone=int(spot.w);
+   vec4 mark=marks[zone];
+   float r=spot.z;
+   vec2 side=p.xz-spot.xy;
+   float d=length(side)-r;
+   while(i<count){
+    vec4 head=spots[i];
+    if(head.w!=spot.w)break;
+    vec2 away=p.xz-head.xy;
+    float next=length(away)-head.z;
+    if(next<d)side=away;
+    d=blend(d,next);
+    i++;
+   }
    if(d>1.)continue;
    float near=1.-smoothstep(-r*.3,r*.04,d+rough*min(1.,r*.4));
-   wet=max(wet,near*marks[i].x);
-   rain=max(rain,near*marks[i].w);
+   wet=max(wet,near*mark.x);
+   rain=max(rain,near*mark.w);
    float line=1.-smoothstep(.02,.02+pixel*1.2,abs(d)-.012);
    if(line>0.){
-    float dash=marks[i].z>0.?smoothstep(.0,.08,abs(fract(atan(side[i].y,side[i].x)*floor(r*8.)/6.28318+.5)-.5)-.17):0.;
-    ring=max(ring,line*max(marks[i].y,marks[i].z*dash));
+    float dash=mark.z>0.?smoothstep(.0,.08,abs(fract(atan(side.y,side.x)*floor(r*8.)/6.28318+.5)-.5)-.17):0.;
+    ring=max(ring,line*max(mark.y,mark.z*dash));
    }
-   fill=max(fill,step(d,0.)*(.10+.12*smoothstep(-r*.5,0.,d))*marks[i].y);
+   fill=max(fill,step(d,0.)*(.10+.12*smoothstep(-r*.5,0.,d))*mark.y);
   }
-  float grey=1.-clamp((max(c.r,max(c.g,c.b))-min(c.r,min(c.g,c.b)))*4.,0.,1.);
-  vec3 soaked=c*mix(vec3(.66,.74,.62),vec3(.6,.63,.68),grey);
-  c=mix(c,soaked,wet*.85);
-  vec3 ray=normalize(p-eye);
-  vec3 r=reflect(ray,vec3(0.,1.,0.));
-  float shine=pow(max(0.,dot(r,sun)),40.)*day;
-  c+=wet*grey*(.1+.5*pow(1.-max(0.,-ray.y),3.))*mix(.25,1.,day)*(.7+.5*noise(p.xz*3.+time*.4))*.6+wet*shine*grey*.6;
-  // Drops landing and catching the light
-  float cell=max(.05,pixel*1.5);
-  vec2 g=p.xz/cell; vec2 id=floor(g);
-  float k=hash(id),beat=floor(time*7.+k*13.);
-  float spark=step(.965,hash(id+beat*1.7))*smoothstep(.5,.15,length(fract(g)-.5));
-  c+=spark*rain*mix(.12,.42,day);
+  if(wet>0.){
+   float grey=1.-clamp((max(c.r,max(c.g,c.b))-min(c.r,min(c.g,c.b)))*4.,0.,1.);
+   vec3 soaked=c*mix(vec3(.66,.74,.62),vec3(.6,.63,.68),grey);
+   c=mix(c,soaked,wet*.85);
+   vec3 ray=normalize(p-eye);
+   vec3 r=reflect(ray,vec3(0.,1.,0.));
+   float shine=pow(max(0.,dot(r,sun)),40.)*day;
+   c+=wet*grey*(.1+.5*pow(1.-max(0.,-ray.y),3.))*mix(.25,1.,day)*(.7+.5*noise(p.xz*3.+time*.4))*.6+wet*shine*grey*.6;
+  }
+  if(rain>0.){
+   // Drops landing and catching the light
+   float cell=max(.05,pixel*1.5);
+   vec2 g=p.xz/cell; vec2 id=floor(g);
+   float k=hash(id),beat=floor(time*7.+k*13.);
+   float spark=step(.965,hash(id+beat*1.7))*(1.-smoothstep(.15,.5,length(fract(g)-.5)));
+   c+=spark*rain*mix(.12,.42,day);
+  }
   c=mix(c,ringColour,clamp(fill+ring*.95,0.,1.));
  }
  gl_FragColor=vec4(c,1.);
@@ -77,14 +91,12 @@ void main(){
 
 const headVertex = `
 varying vec3 n;
-varying float up;
 void main(){
- n=normalize(mat3(modelMatrix)*normal); up=position.y;
- gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);
+ n=normal;
+ gl_Position=projectionMatrix*modelViewMatrix*instanceMatrix*vec4(position,1.);
 }`;
 const headFragment = `${behind}
 varying vec3 n;
-varying float up;
 uniform vec3 sun;
 uniform float day;
 void main(){
@@ -97,12 +109,20 @@ void main(){
 const ease = (t) => t * t * (3 - 2 * t);
 const clamp = T.MathUtils.clamp;
 
-export async function openYard(canvas, { house, spots: saved, hour: first = 12 }) {
-  const renderer = new T.WebGLRenderer({ canvas, antialias: true, powerPreference: "high-performance" });
-  renderer.outputColorSpace = T.LinearSRGBColorSpace;
+export async function openYard(canvas, settings) {
+  const { house } = settings;
   const { makeWorld } = await import(house ?? "./sample.js");
+  // The house already resolves its own multisampled frame. The final pass is
+  // a screen-sized rectangle and soft drops, with no need for another resolve.
+  const renderer = new T.WebGLRenderer({ canvas, powerPreference: "high-performance" });
+  renderer.outputColorSpace = T.LinearSRGBColorSpace;
   const world = await makeWorld(renderer, house && new URL(house, location.href));
 
+  return connectYard(renderer, world, settings);
+}
+
+export async function connectYard(renderer, world, { spots: saved, time = new Date() }) {
+  const canvas = renderer.domElement;
   const camera = new T.PerspectiveCamera(FOV, 1, 1, 300);
   camera.position.set(30, 30, 30);
   const orbit = new OrbitControls(camera, canvas);
@@ -129,14 +149,22 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
   };
 
   const material = new T.ShaderMaterial({ vertexShader: headVertex, fragmentShader: headFragment, uniforms: shared });
-  const body = new T.CylinderGeometry(0.075, 0.085, HEAD, 20).translate(0, HEAD / 2, 0);
-  const cap = new T.CylinderGeometry(0.1, 0.1, 0.07, 20).translate(0, HEAD - 0.02, 0);
+  // Body and cap share one profile and every head uses the same draw.
+  const profile = [[0.085, 0], [0.075, HEAD - 0.055], [0.1, HEAD - 0.055], [0.1, HEAD + 0.015], [0, HEAD + 0.015]];
+  const shape = new T.LatheGeometry(profile.map(([r, y]) => new T.Vector2(r, y)), 16);
+  const heads = new T.InstancedMesh(shape, material, ZONES * HEADS);
+  heads.frustumCulled = false;
+  heads.instanceMatrix.setUsage(T.DynamicDrawUsage);
+  heads.count = 0;
+  const matrix = new T.Matrix4();
+  let headsMoved = true;
   const zones = Array.from({ length: ZONES }, (_, i) => {
     const spray = makeSpray(shared, i * 1.7, world.spots[i + 1]?.heads?.length > 1);
-    return { zone: i + 1, x: 0, z: 0, placed: false, heads: [], reach: 0, spray, head: new T.Group(), rise: 0, wet: 0, rain: 0, picked: 0, waiting: 0, want: {} };
+    return { zone: i + 1, x: 0, z: 0, placed: false, heads: [], reach: 0, spray, rise: 0, wet: 0, rain: 0, picked: 0, waiting: 0, want: {} };
   });
   const overlay = new T.Scene();
-  for (const { spray, head } of zones) overlay.add(spray.group, head);
+  overlay.add(heads);
+  for (const { spray } of zones) overlay.add(spray.group);
 
   const ground = {
     frame: { value: world.frame },
@@ -173,27 +201,35 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
     item.placed = Boolean(world.spots[item.zone]);
     item.reach = reach;
     item.heads = heads.slice(0, HEADS).map(([x, z, height = world.ground]) => ({ dx: x - at[0], dz: z - at[1], height }));
-    for (let i = 0; i < item.heads.length; i++) {
-      const one = new T.Group();
-      one.add(new T.Mesh(body, material), new T.Mesh(cap, material));
-      one.scale.setScalar(reach < TURNING ? 0.62 : 1);
-      item.head.add(one);
-    }
+    item.scale = reach < TURNING ? 0.62 : 1;
   }
   const headsOf = (item) => item.heads.map(({ dx, dz, height }) => ({ x: item.x + dx, z: item.z + dz, height }));
 
   function layOut() {
     for (const item of zones) {
-      const { heads, reach, count: number } = item.spray.uniforms;
+      const { heads, reach, count } = item.spray.uniforms;
       reach.value = item.reach;
-      number.value = item.heads.length;
-      headsOf(item).forEach(({ x, z, height }, i) => {
-        const one = item.head.children[i];
-        one.position.set(x, height, z);
-        heads.value[i].set(x, height + HEAD * one.scale.x, z);
-      });
+      count.value = item.heads.length;
+      headsOf(item).forEach(({ x, z, height }, i) => heads.value[i].set(x, height + HEAD * item.scale, z));
     }
+    headsMoved = pinsMoved = true;
     refresh();
+  }
+
+  function placeHeads() {
+    heads.count = 0;
+    for (const { x, z, heads: row, rise, scale } of zones) {
+      if (!rise) continue;
+      const offset = HEAD * 1.2 * (1 - ease(rise));
+      matrix.makeScale(scale, scale, scale);
+      for (const { dx, dz, height } of row) {
+        matrix.setPosition(x + dx, height - offset, z + dz);
+        heads.setMatrixAt(heads.count++, matrix);
+      }
+    }
+    heads.visible = heads.count > 0;
+    heads.instanceMatrix.needsUpdate = true;
+    headsMoved = false;
   }
 
   // Only what shows is worked out for every pixel
@@ -201,7 +237,7 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
     let count = 0;
     for (const item of zones) {
       if (!item.placed || !(item.wet || item.picked || item.waiting || item.rain)) continue;
-      for (const { x, z } of headsOf(item)) ground.spots.value[count++].set(x, z, item.reach, item.zone - 1);
+      for (const { dx, dz } of item.heads) ground.spots.value[count++].set(item.x + dx, item.z + dz, item.reach, item.zone - 1);
     }
     ground.count.value = count;
   }
@@ -223,18 +259,25 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
   const size = { width: 1, height: 1, ratio: 1 };
   const inset = { top: 0, right: 0, bottom: 0, left: 0 };
   const still = matchMedia("(prefers-reduced-motion: reduce)");
-  let hour = first;
+  let hour = sceneHour(time, world);
   let sweep = null; // the sun on its way to another time
   let mode = "follow";
   let tween = null;
   let stale = true; // the still picture needs drawing again
   let frame = 0;
+  let drying = 0;
+  let ready = false;
+  let pinsMoved = true;
+  let cameraMoved = true;
   let onDraw = () => {};
   let moved = false; // the person has turned the view themselves
   let watching = "";
 
   function refresh() {
-    if (!frame) frame = requestAnimationFrame(tick);
+    if (!ready || frame) return;
+    clearTimeout(drying);
+    drying = 0;
+    frame = requestAnimationFrame(tick);
   }
   function redraw() {
     stale = true;
@@ -302,11 +345,13 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
     let { theta } = view;
     while (theta - from.theta > Math.PI) theta -= 2 * Math.PI;
     while (theta - from.theta < -Math.PI) theta += 2 * Math.PI;
+    const unchanged = orbit.target.distanceToSquared(view.target) < 1e-8 &&
+      Math.abs(from.radius - view.radius) < 0.0001 && Math.abs(from.phi - view.phi) < 1e-6 && Math.abs(from.theta - theta) < 1e-6;
     tween = {
       from: { target: orbit.target.clone(), radius: from.radius, phi: from.phi, theta: from.theta },
       to: { ...view, theta },
       began: performance.now(),
-      length: instant || still.matches ? 0 : 1300,
+      length: instant || unchanged || still.matches ? 0 : 1300,
     };
     refresh();
   }
@@ -335,7 +380,12 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
       .setFromSphericalCoords(mix(from.radius, to.radius), mix(from.phi, to.phi), mix(from.theta, to.theta))
       .add(orbit.target);
     camera.lookAt(orbit.target);
-    if (t === 1) tween = null;
+    if (t === 1) {
+      tween = null;
+      // Keep the controls in sync with the final camera position. Otherwise
+      // their next update redraws the same house, even on the first view.
+      orbit.update();
+    }
   }
 
   /* --------------------------------------------------------------- drawing */
@@ -344,6 +394,7 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
   let detail = 1;
   let slow = 0;
   let settle = 0;
+  let moving = false;
   function setDetail(next) {
     if (next === detail) return;
     detail = next;
@@ -353,16 +404,15 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
     const { width, height, ratio } = size;
     const w = Math.max(1, Math.round(width * ratio * detail));
     const h = Math.max(1, Math.round(height * ratio * detail));
-    renderer.setPixelRatio(1);
-    renderer.setSize(w, h, false);
+    if (canvas.width !== w || canvas.height !== h) renderer.setSize(w, h, false);
     world.resize(w, h);
     shared.pixels.value.set(w, h);
     camera.aspect = width / height;
-    stale = true;
+    pinsMoved = stale = true;
   }
 
   const SPEEDS = { rise: 5, picked: 7, waiting: 7, rain: 1.4 };
-  function stepZones(dt, time) {
+  function stepZones(dt, time, elapsed) {
     let busy = false;
     for (const item of zones) {
       const { spray } = item;
@@ -375,13 +425,13 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
       };
       for (const [key, goal] of Object.entries(goals)) {
         const next = item[key] + clamp(goal - item[key], -dt * SPEEDS[key], dt * SPEEDS[key]);
+        if (key === "rise" && next !== item.rise) headsMoved = true;
         busy ||= next !== item[key];
         item[key] = next;
       }
       // Grass soaks slowly and stays dark for a while after
       const goal = want.running ? 1 : 0;
-      const wet = item.wet + clamp(goal - item.wet, -dt / 25, dt / 5);
-      busy ||= wet !== item.wet;
+      const wet = item.wet + clamp(goal - item.wet, -elapsed / 25, dt / 5);
       item.wet = wet;
 
       const { start, stop } = spray.uniforms;
@@ -389,7 +439,10 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
         item.flowing = true;
         start.value = item.already ? -1e9 : time + 0.15;
         stop.value = 1e9;
-        if (item.already) item.wet = item.rain = item.rise = 1;
+        if (item.already) {
+          item.wet = item.rain = item.rise = 1;
+          headsMoved = true;
+        }
       } else if (!want.running && item.flowing) {
         item.flowing = false;
         stop.value = time;
@@ -398,22 +451,21 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
       spray.group.visible = item.flowing || time - stop.value < 2.5;
       busy ||= spray.group.visible;
 
-      item.head.position.y = -HEAD * 1.2 * (1 - ease(item.rise));
-      item.head.visible = item.rise > 0;
       ground.marks.value[item.zone - 1].set(ease(item.wet), item.picked, item.waiting, item.rain);
     }
+    if (headsMoved) placeHeads();
     markGround();
     return busy;
   }
 
   let last = 0;
   function tick(now) {
-    frame = 0;
-    const dt = Math.min(0.05, (now - last) / 1000);
     const gapMs = now - last;
+    const dt = Math.min(0.05, gapMs / 1000);
     last = now;
     shared.time.value += dt;
 
+    const changingLight = Boolean(sweep);
     if (sweep) {
       const t = sweep.length ? clamp((now - sweep.began) / sweep.length, 0, 1) : 1;
       hour = sweep.from + (sweep.to - sweep.from) * ease(t);
@@ -422,31 +474,38 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
       stale = true;
     }
 
-    const before = camera.matrixWorld.clone();
-    const target = orbit.target.clone();
-    if (tween) stepTween(now);
-    else orbit.update();
-    camera.near = Math.max(0.5, camera.position.distanceTo(orbit.target) - 45);
-    camera.far = camera.position.distanceTo(orbit.target) + 60;
-    camera.setViewOffset(size.width, size.height, (inset.right - inset.left) / 2, (inset.bottom - inset.top) / 2, size.width, size.height);
-    camera.updateMatrixWorld();
-    const turning = Boolean(tween) || !before.equals(camera.matrixWorld) || !target.equals(orbit.target);
-    if (turning) {
-      stale = true;
-      settle = now;
-      slow = clamp(slow + (gapMs > 24 && gapMs < 400 ? 1 : -0.5), 0, 12);
+    // OrbitControls filters out tiny residual motion, and reports changes
+    // made by pointer events between frames (including zoom-to-cursor).
+    if (tween) {
+      stepTween(now);
+      cameraMoved = true;
+    } else orbit.update();
+    const turning = cameraMoved;
+    cameraMoved = false;
+    if (turning) pinsMoved = stale = true;
+    const wasMoving = moving;
+    moving = turning || changingLight;
+    if (moving) {
+      // Only count consecutive motion frames. The pause before an input says
+      // nothing about the GPU, but a very slow frame during a drag does.
+      if (wasMoving) slow = clamp(slow + (gapMs > 60 ? 3 : gapMs > 24 ? 1 : -0.5), 0, 12);
       if (slow > 5) setDetail(0.6);
+      settle = now;
     } else if (detail < 1 && now - settle > 160) setDetail(1);
 
     if (stale) {
       stale = false;
-      renderer.setPixelRatio(1);
+      const distance = camera.position.distanceTo(orbit.target);
+      camera.near = Math.max(0.5, distance - 45);
+      camera.far = distance + 60;
+      camera.setViewOffset(size.width, size.height, (inset.right - inset.left) / 2, (inset.bottom - inset.top) / 2, size.width, size.height);
+      camera.updateMatrixWorld();
       world.draw(camera, hour);
       ground.unproject.value.multiplyMatrices(camera.matrixWorld, camera.projectionMatrixInverse);
       shared.range.value.set(camera.near, camera.far);
       shared.unit.value = (2 * Math.tan(T.MathUtils.degToRad(FOV) / 2)) / shared.pixels.value.y;
     }
-    const busy = stepZones(dt, shared.time.value);
+    const busy = stepZones(dt, shared.time.value, gapMs / 1000);
 
     renderer.setRenderTarget(null);
     renderer.autoClear = true;
@@ -454,8 +513,14 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
     renderer.autoClear = false;
     renderer.render(overlay, camera);
     renderer.autoClear = true;
-    onDraw();
+    if (pinsMoved) {
+      pinsMoved = false;
+      onDraw();
+    }
+    frame = 0;
     if (busy || turning || tween || sweep || detail < 1) refresh();
+    // Only a slow change in lawn colour remains. A new input wakes it immediately.
+    else if (zones.some((item) => item.wet > 0)) drying = setTimeout(refresh, 120);
   }
 
   /* ---------------------------------------------------------------- pointer */
@@ -493,7 +558,16 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
     moved = true;
     refresh();
   });
-  orbit.addEventListener("change", refresh);
+  orbit.addEventListener("change", () => {
+    cameraMoved = true;
+    refresh();
+  });
+  canvas.addEventListener("webglcontextlost", () => {
+    ready = false;
+    cancelAnimationFrame(frame);
+    clearTimeout(drying);
+    orbit.dispose();
+  }, { once: true });
 
   /* ----------------------------------------------------------------- start */
 
@@ -510,7 +584,11 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
   for (const { zone } of zones) if (saved?.[zone]) moveSpot(zone, ...saved[zone]);
   const lighten = () => (shared.day.value = clamp((Math.sin(((hour - 6) * Math.PI) / 12) + 0.14) / 0.36, 0, 1));
   lighten();
-  await world.load(hour, redraw);
+  // Start compiling even the hidden water materials before the first run.
+  await Promise.all([world.load(hour, redraw), renderer.compileAsync(backdrop, flat)]);
+  renderer.compile(overlay, camera);
+  if (renderer.getContext().isContextLost()) throw new Error("The yard lost its graphics context");
+  ready = true;
 
   return {
     place: world,
@@ -536,11 +614,13 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
     setInset(next) {
       if (Object.keys(inset).every((side) => inset[side] === next[side])) return;
       Object.assign(inset, next);
+      pinsMoved = true;
       redraw();
       if (!moved) follow();
     },
     // `already` marks water that was on before the page opened, so it is not shown starting
     show(states, already) {
+      pinsMoved = true;
       zones.forEach((item) => {
         item.want = states[item.zone] ?? {};
         item.already = already;
