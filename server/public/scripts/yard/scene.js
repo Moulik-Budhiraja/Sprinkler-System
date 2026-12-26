@@ -163,12 +163,11 @@ export async function openYard(canvas, { house, spots: saved, hour: first = 12 }
   backdrop.add(sheet);
   const flat = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1);
 
-  // A world gives each zone it knows as { at: [x, z], heads: [[x, z, height]], reach }. Zones
-  // it leaves out wait beside the yard until someone puts them in it.
+  // A world gives each zone it knows as [x, z], or { at: [x, z], heads: [[x, z, height]], reach }
+  // for a row of sprinklers. Zones it leaves out wait beside the yard until someone puts them in.
   for (const item of zones) {
-    const { at, heads = [at], reach = 3 } = world.spots[item.zone] ?? {
-      at: [world.bounds.x[1] + 1.4, world.bounds.z[1] - 1.5 - 2 * (item.zone - 1)],
-    };
+    const spot = world.spots[item.zone] ?? [world.bounds.x[1] + 1.4, world.bounds.z[1] - 1.5 - 2 * (item.zone - 1)];
+    const { at, heads = [at], reach = 3 } = Array.isArray(spot) ? { at: spot } : spot;
     [item.x, item.z] = at;
     item.placed = Boolean(world.spots[item.zone]);
     item.reach = reach;
