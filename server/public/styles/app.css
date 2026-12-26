@@ -405,6 +405,7 @@ h1 {
 
 .no-yard .zone {
   position: relative;
+  transform: none !important; /* pins keep their last place when the drawing is lost */
   height: auto;
   visibility: visible;
   white-space: normal;
