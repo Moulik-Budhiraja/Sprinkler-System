@@ -58,7 +58,8 @@ export function spread(items, safe, walls = []) {
 }
 
 export function placePins(yard, pins, stems, safe, walls) {
-  const list = [...pins];
+  for (const [zone, pin] of pins) stems.get(zone).hidden = pin.hidden;
+  const list = [...pins].filter(([, pin]) => !pin.hidden);
   const spots = list.map(([zone]) => yard.screenAt(zone));
   const boxes = spread(
     list.map(([, pin], i) => ({
@@ -78,7 +79,7 @@ export function placePins(yard, pins, stems, safe, walls) {
 
     // A line down to the sprinkler, when the sprinkler is in view
     const stem = stems.get(zone);
-    const inView = foot.x > safe.left && foot.x < safe.right && foot.y > safe.top && foot.y < safe.bottom + 60;
+    const inView = yard.placed(zone) && foot.x > safe.left && foot.x < safe.right && foot.y > safe.top && foot.y < safe.bottom + 60;
     stem.style.opacity = inView ? 1 : 0;
     stem.style.transform = `translate(${x}px, ${y}px) rotate(${Math.atan2(foot.y - y, foot.x - x)}rad)`;
     stem.style.width = `${Math.hypot(foot.x - x, foot.y - y)}px`;

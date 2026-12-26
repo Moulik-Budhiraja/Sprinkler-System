@@ -92,7 +92,17 @@ export async function makeWorld(renderer) {
   scene.background = day.clone();
 
   return {
-    spots: { 1: [14, 21], 2: [10.6, 17.4], 3: [-1.6, 18.5], 4: [13, 13], 5: [13, 7.5], 6: [13, 1.5], 7: [12, -4], 8: [-1.6, -4] },
+    spots: {
+      1: [14, 21],
+      2: [10.6, 17.4],
+      3: [-1.6, 18.5],
+      4: [13, 13],
+      5: [13, 7.5],
+      6: [13, 1.5],
+      // One zone can be a row of small sprinklers, like these along the hedge
+      7: { at: [8, -5.4], heads: [-1, 1, 3, 5, 7, 9, 11, 13, 15].map((x) => [x, -5.4]), reach: 1.2 },
+      8: [-1.6, 4],
+    },
     ground: 0,
     bounds: BOUNDS,
     house: HOUSE,
