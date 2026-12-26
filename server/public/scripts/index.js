@@ -1,322 +1,605 @@
-const ZONE_COUNT = 8;
-const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+import {
+  day,
+  groupByDay,
+  lastRuns,
+  leftText,
+  lower,
+  midSentence,
+  nextRun,
+  remaining,
+  repeat,
+  splitTasks,
+  startClock,
+  stepsText,
+  zoneName,
+} from "./format.js";
+
+const ZONES = [1, 2, 3, 4, 5, 6, 7, 8];
+const HISTORY_STEP = 40;
+
+const $ = (id) => document.getElementById(id);
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text !== undefined) node.textContent = text;
+  if (tag === "button") node.type = "button";
   return node;
 }
 
-function fmtTime(hhmm) {
-  const [h, m] = hhmm.split(":").map((n) => parseInt(n, 10));
-  const ampm = h >= 12 ? "PM" : "AM";
-  const hr = h % 12 === 0 ? 12 : h % 12;
-  return `${hr}:${m.toString().padStart(2, "0")} ${ampm}`;
-}
-
-function relativeFrom(unixSeconds) {
-  if (unixSeconds === null || unixSeconds === undefined) return "Never";
-  const min = Math.floor((Date.now() - unixSeconds * 1000) / 60000);
-  if (min < 1) return "Just now";
-  if (min < 60) return `${min}m ago`;
-  const hrs = Math.floor(min / 60);
-  if (hrs < 24) return `${hrs}h ago`;
-  return `${Math.floor(hrs / 24)}d ago`;
-}
-
-/* ---------------------------------------------------------------- tasks + zones */
-
-let lastTasks = [];
-
-function renderZonemap(tasks) {
-  const active = new Set();
-  const queued = new Set();
-  tasks.forEach((t) => {
-    const running = t.startTime && t.startTime !== 0;
-    t.zones.forEach((z) => (running ? active : queued).add(z));
+async function api(method, path, body) {
+  const response = await fetch(`/api/${path}`, {
+    method,
+    headers: body && { "Content-Type": "application/json" },
+    body: body && JSON.stringify(body),
   });
+  if (!response.ok) throw new Error(`${path} replied ${response.status}`);
+  return response.json();
+}
 
-  const map = document.getElementById("zonemap");
-  map.innerHTML = "";
+function showError(id, message) {
+  $(id).textContent = message ?? "";
+  $(id).hidden = !message;
+}
 
-  for (let z = 1; z <= ZONE_COUNT; z++) {
-    const isActive = active.has(z);
-    const isQueued = !isActive && queued.has(z);
-    const zone = el("div", "zone" + (isActive ? " active" : isQueued ? " queued" : ""));
-    zone.appendChild(el("div", "zone__water"));
-    zone.appendChild(el("div", "zone__num", z));
-    zone.appendChild(
-      el("div", "zone__state", isActive ? "Watering" : isQueued ? "Queued" : "Idle")
-    );
-    map.appendChild(zone);
-  }
+/* ------------------------------------------------------------------ state */
 
-  document.getElementById("zoneCount").textContent = active.size
-    ? `${active.size} active`
-    : "all idle";
-
-  const zoneDot = document.getElementById("zoneDot");
-  const zoneValue = document.getElementById("zoneValue");
-  if (active.size) {
-    zoneDot.classList.remove("idle");
-    zoneValue.textContent = `Zone ${[...active].sort((a, b) => a - b).join(", ")}`;
-  } else {
-    zoneDot.classList.add("idle");
-    zoneValue.textContent = "Nothing running";
+// The last known data shows straight away. Storage may be blocked or full, so it is optional.
+function recall() {
+  try {
+    return JSON.parse(localStorage.getItem("sprinklers"));
+  } catch {
+    return null;
   }
 }
 
-function renderTasks(tasks) {
-  const container = document.getElementById("tasks");
-  container.innerHTML = "";
-  document.getElementById("taskCount").textContent = `${tasks.length} active`;
+function remember() {
+  try {
+    localStorage.setItem("sprinklers", JSON.stringify({ schedules: state.schedules, history: state.history }));
+  } catch {
+    // Nothing is lost, the next visit just loads from the server first
+  }
+}
 
-  if (tasks.length === 0) {
-    container.appendChild(
-      el("div", "empty", "No tasks running. The garden is resting.")
+const saved = recall();
+
+const state = {
+  link: "connecting", // connecting, online or offline
+  tasks: [],
+  schedules: saved?.schedules ?? null,
+  schedulesFresh: false, // a remembered copy can be shown, but not changed
+  history: saved?.history ?? [],
+  historyShown: 6,
+  selected: new Set(),
+  minutes: 15,
+  busy: false,
+};
+
+/* ----------------------------------------------------------------- zones */
+
+const tiles = new Map(
+  ZONES.map((zone) => {
+    const tile = el("button", "zone");
+    const water = el("span", "zone__water");
+    const label = el("span", "zone__state");
+    tile.append(water, el("span", "zone__number", zone), label);
+    tile.addEventListener("click", () => {
+      if (!state.selected.delete(zone)) state.selected.add(zone);
+      showError("runError");
+      renderControl();
+    });
+    $("zones").append(tile);
+    return [zone, { tile, water, label }];
+  })
+);
+
+function renderControl() {
+  const now = new Date();
+  const online = state.link === "online";
+  const { running, queued } = splitTasks(state.tasks);
+  const onZones = [...new Set(running.flatMap((task) => task.zones))];
+  const minutesLeft = Math.max(0, ...running.map((task) => remaining(task, now).minutes));
+
+  let headline = "Everything is off";
+  let detail = state.schedules ? nextRun(state.schedules, now) : "\u00a0";
+  if (state.link === "connecting") headline = "Connecting";
+  else if (!online) {
+    headline = "Can\u2019t reach the sprinklers";
+    detail = "Trying again";
+  } else if (onZones.length) {
+    headline = `${zoneName(onZones)} ${onZones.length === 1 ? "is" : "are"} on`;
+    detail = leftText(minutesLeft);
+  } else if (queued.length) {
+    headline = `Starting ${lower(zoneName(queued[0].zones))}`;
+    detail = `${queued[0].runTime} min`;
+  }
+  setText($("headline"), headline);
+  setText($("detail"), detail);
+  document.title = online && onZones.length ? `${zoneName(onZones)}, ${lower(detail)}` : "Sprinklers";
+
+  $("stop").hidden = !running.length;
+  $("stop").disabled = state.busy;
+  // Stopping lets the next run begin, so say exactly what stops
+  $("stopLabel").textContent = queued.length && onZones.length === 1 ? `Stop zone ${onZones[0]}` : "Stop";
+
+  const runs = lastRuns(state.history, +now);
+  for (const [zone, { tile, water, label }] of tiles) {
+    const task = running.find((t) => t.zones.includes(zone));
+    const place = queued.findIndex((t) => t.zones.includes(zone));
+    const left = task && remaining(task, now);
+    const text = task
+      ? leftText(left.minutes)
+      : place >= 0
+        ? place === 0 ? "Next" : "Queued"
+        : runs[zone]
+          ? `Ran ${midSentence(day(new Date(runs[zone] * 1000), now))}`
+          : "No recent run";
+    tile.classList.toggle("zone--on", Boolean(task));
+    tile.classList.toggle("zone--queued", !task && place >= 0);
+    tile.disabled = !online;
+    tile.setAttribute("aria-pressed", state.selected.has(zone));
+    tile.setAttribute("aria-label", `Zone ${zone}, ${text}`);
+    water.style.setProperty("--level", left ? left.fraction : 0);
+    setText(label, text);
+  }
+
+  for (const button of $("durations").querySelectorAll("[data-minutes]")) {
+    button.setAttribute("aria-pressed", $("otherMinutes").hidden && state.minutes === Number(button.dataset.minutes));
+  }
+
+  const picked = [...state.selected];
+  $("start").disabled = !online || !picked.length || !state.minutes || state.busy;
+  $("start").textContent = !picked.length
+    ? "Pick a zone"
+    : !state.minutes
+      ? "Enter minutes"
+      : picked.length > 3
+        ? `Start ${picked.length} zones`
+        : `Start ${lower(zoneName(picked))}`;
+
+  $("next").hidden = !queued.length;
+  renderQueue(queued);
+}
+
+// Rows are only rebuilt when the queue changes, so Remove keeps keyboard focus
+let queueShown = "";
+function renderQueue(queued) {
+  const key = JSON.stringify(queued);
+  if (key !== queueShown) {
+    queueShown = key;
+    $("queue").replaceChildren(
+      ...queued.map((task) => {
+        const row = el("li");
+        const remove = el("button", "link", "Remove");
+        remove.setAttribute("aria-label", `Remove ${lower(zoneName(task.zones))}`);
+        remove.addEventListener("click", () => removeTasks([task]));
+        row.append(el("span", "queue__zone", zoneName(task.zones)), el("span", "muted", `${task.runTime} min`), remove);
+        return row;
+      })
     );
+  }
+  for (const button of $("queue").querySelectorAll("button")) button.disabled = state.busy;
+}
+
+// Unchanged text stays put, so screen readers only announce real changes
+function setText(node, text) {
+  if (node.textContent !== text) node.textContent = text;
+}
+
+$("durations").addEventListener("click", ({ target }) => {
+  const other = target.id === "other";
+  if (!other && !target.dataset.minutes) return;
+  $("other").hidden = other;
+  $("otherMinutes").hidden = !other;
+  if (other) {
+    $("otherMinutes").value = state.minutes || "";
+    $("otherMinutes").focus();
+    $("otherMinutes").select();
+  } else {
+    state.minutes = Number(target.dataset.minutes);
+  }
+  renderControl();
+});
+
+const minutesIn = (input) => (input.validity.valid && input.value ? input.valueAsNumber : 0);
+
+$("otherMinutes").addEventListener("input", ({ target }) => {
+  state.minutes = minutesIn(target);
+  renderControl();
+});
+$("otherMinutes").addEventListener("keydown", ({ key }) => {
+  if (key === "Enter") $("start").click();
+});
+
+// Runs one change at a time. A lost reply may still have worked, so always look again.
+async function change(work, failure) {
+  if (state.busy) return;
+  state.busy = true;
+  showError("runError");
+  renderControl();
+  try {
+    await work();
+  } catch (error) {
+    console.error(error);
+    showError("runError", failure);
+  }
+  try {
+    await Promise.all([refreshTasks(), refreshHistory()]);
+  } finally {
+    state.busy = false;
+    renderControl();
+  }
+}
+
+$("start").addEventListener("click", () =>
+  change(async () => {
+    const zones = [...state.selected].sort((a, b) => a - b);
+    await api("POST", "tasks/create", { zones, runTime: state.minutes });
+    state.selected.clear();
+  }, "No reply from the sprinklers. Check what\u2019s on before starting again.")
+);
+
+const removeTasks = (tasks) =>
+  change(async () => {
+    for (const { id } of tasks) await api("DELETE", "tasks/delete", { id });
+  }, "No reply from the sprinklers. Check what\u2019s on and try again.");
+
+$("stop").addEventListener("click", () => removeTasks(splitTasks(state.tasks).running));
+
+/* ------------------------------------------------------------- schedules */
+
+function renderSchedules() {
+  if (!state.schedules) return;
+  const now = new Date();
+  const list = Object.entries(state.schedules);
+  const focused = document.activeElement?.dataset?.key;
+  $("schedules").replaceChildren(
+    ...list.map(([id, schedule]) => {
+      const row = el("li", schedule.enabled ? "" : "is-off");
+      const open = el("button", "schedule");
+      open.dataset.key = `open-${id}`;
+      open.append(
+        el("span", "schedule__time", startClock(schedule.startTime)),
+        el("span", "schedule__name", `${schedule.name || "Untitled"}, ${repeat(schedule.days)}`),
+        el("span", "muted", stepsText(schedule.tasks)),
+        el(
+          "span",
+          "muted",
+          schedule.lastRun ? `Last ran ${midSentence(day(new Date(schedule.lastRun * 1000), now))}` : "Hasn\u2019t run yet"
+        )
+      );
+      open.addEventListener("click", () => navigate(`/edit-schedule?id=${encodeURIComponent(id)}`));
+
+      const toggle = el("button", "switch");
+      toggle.dataset.key = `toggle-${id}`;
+      toggle.setAttribute("role", "switch");
+      toggle.setAttribute("aria-checked", schedule.enabled);
+      toggle.setAttribute("aria-label", schedule.name || "Untitled");
+      toggle.disabled = !state.schedulesFresh;
+      toggle.addEventListener("click", () => setEnabled(id, !schedule.enabled));
+      row.append(open, toggle);
+      return row;
+    })
+  );
+  if (!list.length) $("schedules").append(el("li", "muted", "None yet"));
+  if (focused) document.querySelector(`[data-key="${CSS.escape(focused)}"]`)?.focus();
+}
+
+// Schedule changes go out one at a time, in the order they were made
+let saving = 0;
+let lastSave = Promise.resolve();
+function save(method, path, body) {
+  saving++;
+  const result = lastSave.then(() => api(method, path, body)).finally(() => saving--);
+  lastSave = result.catch(() => {});
+  return result;
+}
+
+async function setEnabled(id, enabled) {
+  const show = (value) => {
+    state.schedules = { ...state.schedules, [id]: { ...state.schedules[id], enabled: value } };
+    renderSchedules();
+    renderControl();
+  };
+  showError("scheduleError");
+  show(enabled);
+  try {
+    await save("PUT", "schedules/update", { id, enabled });
+  } catch (error) {
+    console.error(error);
+    if (state.schedules[id]?.enabled === enabled) show(!enabled);
+    showError("scheduleError", "That didn\u2019t save. Try again.");
+  }
+  refreshSchedules();
+}
+
+/* --------------------------------------------------------------- history */
+
+function renderHistory() {
+  const now = new Date();
+  const groups = groupByDay(state.history.slice(0, state.historyShown), now);
+  $("history").replaceChildren(
+    ...groups.map(({ label, entries }) => {
+      const group = el("div", "day");
+      const rows = el("ul");
+      for (const { time, text, source } of entries) {
+        const row = el("li");
+        row.append(el("span", "muted", time), el("span", "", text), el("span", "muted small", source));
+        rows.append(row);
+      }
+      group.append(el("h3", "", label), rows);
+      return group;
+    })
+  );
+  if (!groups.length) $("history").append(el("p", "muted", "Nothing yet"));
+  $("more").hidden = state.history.length <= state.historyShown;
+}
+
+$("more").addEventListener("click", () => {
+  state.historyShown += HISTORY_STEP;
+  renderHistory();
+});
+
+/* ---------------------------------------------------------------- editor */
+
+let editing = null; // { id, steps }, a new object each time the editor opens
+
+// A slow save may finish after the editor was closed or moved on to another schedule
+async function finish(work, failure) {
+  const session = editing;
+  setSaving(true);
+  try {
+    await work();
+    await refreshSchedules();
+    if (editing === session) navigate("/");
+  } catch (error) {
+    console.error(error);
+    if (editing === session) setSaving(false);
+    showError(editing === session ? "editorError" : "scheduleError", failure);
+  }
+}
+
+$("days").append(
+  ...["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"].map((name) => {
+    const button = el("button", "", name[0]);
+    button.setAttribute("aria-label", name);
+    button.setAttribute("aria-pressed", "false");
+    button.addEventListener("click", () => {
+      button.setAttribute("aria-pressed", button.getAttribute("aria-pressed") !== "true");
+      showError("editorError");
+    });
+    return button;
+  })
+);
+
+function openEditor(id, schedule) {
+  editing = {
+    id,
+    steps: schedule?.tasks.map((task) => ({ zones: new Set(task.zones), minutes: task.runTime })) ?? [
+      { zones: new Set(), minutes: 15 },
+    ],
+  };
+  $("editorTitle").textContent = id ? "Edit schedule" : "New schedule";
+  $("name").value = schedule?.name ?? "";
+  $("time").value = schedule?.startTime ?? "06:00";
+  [...$("days").children].forEach((button, i) =>
+    button.setAttribute("aria-pressed", schedule?.days.includes(i) ?? false)
+  );
+  $("delete").hidden = !id;
+  disarmDelete();
+  setSaving(false);
+  showError("editorError");
+  renderSteps();
+  $("page").classList.add("page--editing");
+  $("editor").hidden = false;
+  $("side").hidden = true;
+  if (matchMedia("(max-width: 1079px)").matches) scrollTo(0, 0);
+  if (!id && matchMedia("(hover: hover)").matches) $("name").focus();
+}
+
+function closeEditor() {
+  editing = null;
+  $("page").classList.remove("page--editing");
+  $("editor").hidden = true;
+  $("side").hidden = false;
+}
+
+function renderSteps() {
+  $("steps").replaceChildren(
+    ...editing.steps.map((step, index) => {
+      const row = el("li");
+      const title = el("span", "step__title");
+      const setTitle = () => {
+        title.textContent = step.zones.size ? zoneName(step.zones) : "Pick zones";
+      };
+      setTitle();
+
+      const minutes = el("input");
+      Object.assign(minutes, { type: "number", inputMode: "numeric", min: 1, max: 999, step: 1, value: step.minutes || "" });
+      minutes.setAttribute("aria-label", "Minutes");
+      minutes.addEventListener("input", () => {
+        step.minutes = minutesIn(minutes);
+        showError("editorError");
+      });
+
+      const head = el("div", "step__head");
+      head.append(title, minutes, el("span", "muted", "min"));
+      if (editing.steps.length > 1) {
+        const remove = el("button", "step__remove");
+        remove.setAttribute("aria-label", `Remove step ${index + 1}`);
+        remove.addEventListener("click", () => {
+          editing.steps.splice(index, 1);
+          renderSteps();
+        });
+        head.append(remove);
+      }
+
+      const zones = el("div", "step__zones");
+      for (const zone of ZONES) {
+        const button = el("button", "", zone);
+        button.setAttribute("aria-label", `Zone ${zone}`);
+        button.setAttribute("aria-pressed", step.zones.has(zone));
+        button.addEventListener("click", () => {
+          if (!step.zones.delete(zone)) step.zones.add(zone);
+          button.setAttribute("aria-pressed", step.zones.has(zone));
+          setTitle();
+          showError("editorError");
+        });
+        zones.append(button);
+      }
+      row.append(head, zones);
+      return row;
+    })
+  );
+}
+
+$("addStep").addEventListener("click", () => {
+  editing.steps.push({ zones: new Set(), minutes: 15 });
+  renderSteps();
+});
+
+function setSaving(saving) {
+  $("save").disabled = $("delete").disabled = saving;
+  $("save").textContent = saving ? "Saving" : "Save";
+}
+
+$("editor").addEventListener("submit", (event) => {
+  event.preventDefault();
+  const { id, steps } = editing;
+  const name = $("name").value.trim();
+  const startTime = $("time").value;
+  const days = [...$("days").children].flatMap((b, i) => (b.getAttribute("aria-pressed") === "true" ? [i] : []));
+
+  const problem =
+    (!name && "Add a name") ||
+    (!startTime && "Add a start time") ||
+    (!days.length && "Pick at least one day") ||
+    (steps.some((step) => !step.zones.size) && "Pick zones for every step") ||
+    (steps.some((step) => !step.minutes) && "Set the minutes for every step");
+  showError("editorError", problem || undefined);
+  if (problem) return;
+
+  const tasks = steps.map((step) => ({ zones: [...step.zones].sort((a, b) => a - b), runTime: step.minutes }));
+  finish(
+    () =>
+      id
+        ? save("PUT", "schedules/update", { id, name, days, startTime, tasks })
+        : save("POST", "schedules/create", { name, days, startTime, tasks }),
+    `${name} didn\u2019t save. Try again.`
+  );
+});
+
+let deleteTimer;
+function disarmDelete() {
+  clearTimeout(deleteTimer);
+  delete $("delete").dataset.armed;
+  $("delete").textContent = "Delete";
+}
+
+$("delete").addEventListener("click", () => {
+  if (!$("delete").dataset.armed) {
+    $("delete").dataset.armed = "true";
+    $("delete").textContent = "Delete for good?";
+    deleteTimer = setTimeout(disarmDelete, 5000);
     return;
   }
+  disarmDelete();
+  const { id } = editing;
+  const name = state.schedules[id]?.name || "Untitled";
+  finish(() => save("DELETE", "schedules/delete", { id }), `${name} didn\u2019t delete. Try again.`);
+});
 
-  tasks.forEach((task) => {
-    const running = task.startTime && task.startTime !== 0;
-    const card = el("div", "task-card" + (running ? "" : " queued"));
+$("newSchedule").addEventListener("click", () => navigate("/create-schedule"));
+$("cancel").addEventListener("click", () => navigate("/"));
 
-    // progress ring
-    const ringWrap = el("div", "task-card__ring");
-    const ring = el("div", "ring" + (running ? "" : " queued"));
-    let pct = 0;
-    let elapsed = 0;
-    if (running) {
-      elapsed = Math.floor((Date.now() / 1000 - task.startTime) / 60);
-      pct = Math.max(0, Math.min(100, (elapsed / task.runTime) * 100));
-      ring.style.setProperty("--val", pct);
-      ring.appendChild(el("span", "ring__label", `${Math.max(0, task.runTime - elapsed)}m`));
-    } else {
-      ring.appendChild(el("span", "ring__label", "—"));
+/* ------------------------------------------------------------ navigation */
+
+function navigate(url) {
+  history.pushState(null, "", url);
+  route();
+}
+
+function route() {
+  if (location.pathname === "/create-schedule") return openEditor(null, null);
+  if (location.pathname === "/edit-schedule") {
+    const id = new URLSearchParams(location.search).get("id");
+    if (state.schedulesFresh && Object.hasOwn(state.schedules, id)) return openEditor(id, state.schedules[id]);
+  }
+  closeEditor();
+}
+
+addEventListener("popstate", route);
+
+/* ------------------------------------------------------------- refreshing */
+
+// Only the newest request counts, so a slow old reply can't undo a change
+function latest(load, apply) {
+  let newest = 0;
+  return async () => {
+    const mine = ++newest;
+    let result, failed;
+    try {
+      result = await load();
+    } catch (error) {
+      console.error(error);
+      failed = true;
     }
-    ringWrap.appendChild(ring);
-
-    const body = el("div", "task-card__body");
-    const zonesRow = el("div", "task-card__zones");
-    task.zones.forEach((z) => zonesRow.appendChild(el("span", "chip", `Zone ${z}`)));
-    body.appendChild(zonesRow);
-
-    const meta = el("div", "task-card__meta");
-    if (running) {
-      meta.innerHTML = `<b>${elapsed} min</b> of ${task.runTime} min elapsed`;
-    } else {
-      meta.innerHTML = `Queued · <b>${task.runTime} min</b> when it runs`;
-    }
-    body.appendChild(meta);
-
-    const stop = el("button", "btn btn--danger btn--sm");
-    stop.innerHTML =
-      '<svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg> Stop';
-    stop.addEventListener("click", () => {
-      stop.disabled = true;
-      fetch("/api/tasks/delete", {
-        method: "DELETE",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ id: task.id }),
-      })
-        .then((r) => r.json())
-        .then(() => {
-          refreshTasks();
-          refreshHistory();
-        })
-        .catch(() => (stop.disabled = false));
-    });
-
-    card.append(ringWrap, body, stop);
-    container.appendChild(card);
-  });
+    if (mine === newest) apply(result, failed);
+  };
 }
 
-function refreshTasks() {
-  fetch("/api/tasks")
-    .then((r) => r.json())
-    .then((data) => {
-      lastTasks = data.tasks || [];
-      const sysDot = document.getElementById("sysDot");
-      const sysValue = document.getElementById("sysValue");
-      sysDot.classList.remove("idle");
-      sysValue.textContent = "Online";
-      renderZonemap(lastTasks);
-      renderTasks(lastTasks);
-    })
-    .catch((err) => {
-      console.error(err);
-      const sysDot = document.getElementById("sysDot");
-      const sysValue = document.getElementById("sysValue");
-      sysDot.classList.add("idle");
-      sysValue.textContent = "Offline";
-      renderZonemap([]);
-      const container = document.getElementById("tasks");
-      container.innerHTML = "";
-      container.appendChild(
-        el("div", "empty", "Can't reach the controller right now.")
-      );
-    });
+const refreshTasks = latest(
+  () => api("GET", "tasks"),
+  (data, failed) => {
+    state.link = failed ? "offline" : "online";
+    state.tasks = data?.tasks ?? [];
+    renderControl();
+  }
+);
+
+const refreshSchedules = latest(
+  () => api("GET", "schedules"),
+  (data, failed) => {
+    if (failed || saving) return; // a change on its way is newer, and refreshes when done
+    state.schedules = data;
+    state.schedulesFresh = true;
+    remember();
+    renderSchedules();
+    renderControl();
+  }
+);
+
+const refreshHistory = latest(
+  () => api("GET", "history?limit=250"),
+  (data, failed) => {
+    if (failed) return;
+    state.history = data;
+    remember();
+    renderHistory();
+    renderControl();
+  }
+);
+
+const refresh = () => Promise.all([refreshTasks(), refreshSchedules(), refreshHistory()]);
+
+async function poll() {
+  for (;;) {
+    await new Promise((resolve) => setTimeout(resolve, 10000));
+    if (!document.hidden && !state.busy) await refresh().catch(console.error);
+  }
 }
 
-/* ---------------------------------------------------------------- schedules */
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) refresh();
+});
 
-function refreshSchedules() {
-  fetch("/api/schedules")
-    .then((r) => r.json())
-    .then((data) => {
-      const container = document.getElementById("schedules");
-      container.innerHTML = "";
-      const ids = Object.keys(data);
-
-      document.getElementById("schedCount").textContent = `${ids.length} total`;
-      const enabledCount = ids.filter((id) => data[id].enabled).length;
-      document.getElementById("schedValue").textContent = `${enabledCount} active`;
-
-      if (ids.length === 0) {
-        container.appendChild(
-          el("div", "empty", "No schedules yet. Create one to automate watering.")
-        );
-        return;
-      }
-
-      ids.forEach((id) => {
-        const s = data[id];
-        const card = el("div", "sched" + (s.enabled ? "" : " disabled"));
-
-        const top = el("div", "sched__top");
-        const titleWrap = el("div");
-        titleWrap.appendChild(el("div", "sched__name", s.name || "Untitled"));
-        titleWrap.appendChild(el("div", "sched__time", fmtTime(s.startTime)));
-        top.appendChild(titleWrap);
-        top.appendChild(el("div", "sched__lastrun", `Last run · ${relativeFrom(s.lastRun)}`));
-        card.appendChild(top);
-
-        const daysRow = el("div", "days-row");
-        ["S", "M", "T", "W", "T", "F", "S"].forEach((label, i) => {
-          const dot = el("div", "day-dot" + (s.days.includes(i) ? " on" : ""), label);
-          daysRow.appendChild(dot);
-        });
-        card.appendChild(daysRow);
-
-        const tasksWrap = el("div", "sched__tasks");
-        s.tasks.forEach((t) => {
-          const row = el("div", "sched__task");
-          const chips = el("div");
-          chips.style.display = "flex";
-          chips.style.gap = "5px";
-          chips.style.flexWrap = "wrap";
-          t.zones.forEach((z) => chips.appendChild(el("span", "chip grass", `Z${z}`)));
-          row.appendChild(chips);
-          row.appendChild(el("span", "dur", `${t.runTime} min`));
-          tasksWrap.appendChild(row);
-        });
-        card.appendChild(tasksWrap);
-
-        const foot = el("div", "sched__foot");
-
-        const toggle = el("div", "toggle" + (s.enabled ? " on" : ""));
-        toggle.appendChild(el("span", "toggle__track"));
-        toggle.appendChild(el("span", "toggle__label", s.enabled ? "Enabled" : "Disabled"));
-        toggle.addEventListener("click", () => {
-          fetch("/api/schedules/update", {
-            method: "PUT",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ ...s, id, enabled: !s.enabled }),
-          })
-            .then((r) => r.json())
-            .then(() => refreshSchedules());
-        });
-        foot.appendChild(toggle);
-
-        const edit = el("button", "btn btn--ghost btn--sm", "Edit");
-        edit.addEventListener("click", () => {
-          window.location.href = `/edit-schedule?id=${id}`;
-        });
-
-        const del = el("button", "btn btn--danger btn--sm", "Delete");
-        del.addEventListener("click", () => {
-          fetch("/api/schedules/delete", {
-            method: "DELETE",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ id }),
-          })
-            .then((r) => r.json())
-            .then(() => refreshSchedules());
-        });
-
-        foot.append(edit, del);
-        card.appendChild(foot);
-        container.appendChild(card);
-      });
-    })
-    .catch((err) => console.error(err));
-}
-
-/* ---------------------------------------------------------------- history */
-
-function refreshHistory() {
-  fetch("/api/history")
-    .then((r) => r.json())
-    .then((data) => {
-      const container = document.getElementById("history");
-      container.innerHTML = "";
-
-      if (!data.length) {
-        const empty = el("div", "empty", "No history yet.");
-        empty.style.border = "none";
-        empty.style.background = "none";
-        container.appendChild(empty);
-        return;
-      }
-
-      data.forEach((event) => {
-        const minSince = Math.floor((Date.now() - event.timestamp * 1000) / 60000);
-        let type = event.event.toLowerCase();
-        let typeLabel = event.event;
-        if (minSince < 0) {
-          type = "queued";
-          typeLabel = "Queued";
-        }
-
-        const date = new Date(event.timestamp * 1000);
-        let when;
-        if (minSince < 0) {
-          when = "Upcoming";
-        } else if (minSince < 1) {
-          when = "Just now";
-        } else if (minSince < 60) {
-          when = `${minSince}m ago`;
-        } else if (minSince < 60 * 24) {
-          when = date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-        } else {
-          when =
-            date.toLocaleDateString([], { month: "short", day: "numeric" }) +
-            " · " +
-            date.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-        }
-
-        const item = el("div", `hevent ${type}`);
-        const main = el("div", "hevent__main");
-        main.appendChild(el("div", "hevent__type", `${typeLabel} · Zone ${event.zones.join(", ")}`));
-        main.appendChild(el("div", "hevent__sub", event.reason));
-        item.appendChild(main);
-        item.appendChild(el("div", "hevent__time", when));
-        container.appendChild(item);
-      });
-    })
-    .catch((err) => console.error(err));
-}
-
-/* ---------------------------------------------------------------- boot */
-
-function refreshAll() {
-  refreshTasks();
-  refreshSchedules();
-  refreshHistory();
-}
-
-window.addEventListener("load", refreshAll);
-setInterval(refreshAll, 10000);
+renderControl();
+renderSchedules();
+renderHistory();
+route();
+// A link straight to a schedule may have to wait for it to load
+refreshSchedules().then(() => editing || route());
+refreshTasks();
+refreshHistory();
+setInterval(renderControl, 1000);
+poll();
