@@ -39,7 +39,7 @@ async function setup(t) {
       for (const paint of queue) paint(now);
     }
   }
-  const stats = { draws: 0, pins: 0, sizes: [], overlays: 0 };
+  const stats = { draws: 0, pins: 0, sizes: [], worldSizes: [], overlays: 0, copies: 0 };
   const world = {
     sun: new Vector3(0, 1, 0), ground: 0, bounds: { x: [-4, 18], z: [-8, 22] },
     house: { x: [0, 10], z: [0, 15], y: 7 },
@@ -49,12 +49,15 @@ async function setup(t) {
       2: { at: [6, -5], reach: 1.2, heads: [[5, -5], [6, -5], [7, -5]] },
     },
     async load(hour) { stats.initial = hour; },
-    resize() {},
+    frame: {},
+    resize(w, h) { stats.worldSizes.push([w, h]); },
     draw(camera, hour) { stats.draws++; stats.hour = hour; },
   };
+  let target;
   const renderer = {
     domElement: canvas, getContext: () => ({ isContextLost: () => false }),
-    compile() {}, async compileAsync() {}, setRenderTarget() {},
+    compile() {}, async compileAsync() {},
+    setRenderTarget(next) { target = next; },
     setSize(width, height) {
       canvas.width = width;
       canvas.height = height;
@@ -65,7 +68,22 @@ async function setup(t) {
       if (mesh.isInstancedMesh) {
         stats.heads = mesh.visible ? mesh.count : 0;
         stats.overlays++;
-      } else stats.spots = mesh.material.uniforms.count.value;
+        assert.equal(target, stats.destination, "sprinklers and ground render to the same picture");
+      } else {
+        const { frame, count, pixels } = mesh.material.uniforms;
+        if (frame.value === world.frame) {
+          stats.spots = count.value;
+          stats.destination = target;
+          const size = stats.worldSizes.at(-1);
+          assert.deepEqual(pixels.value.toArray(), size);
+          assert.deepEqual(target ? [target.width, target.height] : [canvas.width, canvas.height], size);
+        } else {
+          assert.equal(target, null, "present to the visible canvas");
+          assert.equal(frame.value, stats.destination.texture, "copy the completed picture");
+          assert.equal(count.value, 0, "draw wet areas only once");
+          stats.copies++;
+        }
+      }
     },
   };
   const time = new Date(2026, 3, 10, 14);
@@ -116,16 +134,57 @@ test("a slow sweep temporarily lowers resolution and losing the context cancels 
   const { advance, canvas, frames, stats, yard } = await setup(t);
   yard.setHour(stats.hour + 2);
   advance(10, 48);
-  assert.equal(canvas.width, 576);
+  assert.equal(canvas.width, 960);
+  assert.deepEqual(stats.worldSizes.at(-1), [576, 360]);
+  assert.ok(stats.copies > 0);
   advance(120);
-  assert.deepEqual(stats.sizes, [[960, 600], [576, 360], [960, 600]]);
+  assert.deepEqual(stats.worldSizes, [[960, 600], [576, 360], [960, 600]]);
+  assert.deepEqual(stats.sizes, [[960, 600]]);
+  const copies = stats.copies;
   yard.show({ 1: { running: true } }, true);
   advance(10);
   assert.equal(frames.size, 1);
+  assert.equal(stats.copies, copies, "full detail needs no extra pass");
   canvas.dispatchEvent(new Event("webglcontextlost"));
   assert.equal(frames.size, 0);
   const last = stats.overlays;
   yard.show({});
   advance(120);
   assert.equal(stats.overlays, last);
+});
+
+test("rotating the device during a slow sweep keeps water aligned and restores the full view", async (t) => {
+  const { advance, canvas, stats, yard } = await setup(t);
+  yard.show({ 2: { running: true } }, true);
+  yard.setHour(stats.hour + 2);
+  advance(10, 48);
+  assert.ok(stats.copies > 0);
+  assert.equal(stats.heads, 3);
+  assert.equal(stats.spots, 3);
+
+  canvas.clientWidth = 375;
+  canvas.clientHeight = 807;
+  yard.resize();
+  advance(2, 40);
+  assert.deepEqual(stats.worldSizes.at(-1), [225, 484]);
+  assert.equal(stats.spots, 3);
+  advance(120);
+  assert.deepEqual(stats.sizes, [[960, 600], [375, 807]]);
+  assert.deepEqual(stats.worldSizes.at(-1), [375, 807]);
+  assert.equal(stats.destination, null);
+  assert.equal(stats.heads, 3);
+});
+
+test("two late frames lower detail, while a slow start and one missed frame keep it sharp", async (t) => {
+  const { advance, stats, yard } = await setup(t);
+  yard.setHour(stats.hour + 2);
+  advance(1, 280);
+  advance(1, 34);
+  advance(4);
+  assert.equal(stats.copies, 0);
+  advance(2, 23);
+  assert.deepEqual(stats.worldSizes.at(-1), [576, 360]);
+  advance(120);
+  assert.deepEqual(stats.worldSizes.at(-1), [960, 600]);
+  assert.deepEqual(stats.sizes, [[960, 600]]);
 });

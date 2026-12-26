@@ -167,7 +167,6 @@ export async function connectYard(renderer, world, { spots: saved, time = new Da
   for (const { spray } of zones) overlay.add(spray.group);
 
   const ground = {
-    frame: { value: world.frame },
     unproject: { value: new T.Matrix4() },
     spots: { value: Array.from({ length: ZONES * HEADS }, () => new T.Vector4()) },
     count: { value: 0 },
@@ -176,20 +175,28 @@ export async function connectYard(renderer, world, { spots: saved, time = new Da
     eye: { value: camera.position },
     ringColour: { value: new T.Color(0.16, 0.58, 1) },
   };
-  const backdrop = new T.Scene();
-  const sheet = new T.Mesh(
-    new T.PlaneGeometry(2, 2),
-    new T.ShaderMaterial({
+  const flat = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  const plane = new T.PlaneGeometry(2, 2);
+  function picture(frame, count) {
+    const scene = new T.Scene();
+    const sheet = new T.Mesh(plane, new T.ShaderMaterial({
       vertexShader: screenVertex,
       fragmentShader: groundFragment,
-      uniforms: { ...shared, ...ground },
+      uniforms: { ...shared, ...ground, frame: { value: frame }, count },
       depthTest: false,
       depthWrite: false,
-    })
-  );
-  sheet.frustumCulled = false;
-  backdrop.add(sheet);
-  const flat = new T.OrthographicCamera(-1, 1, 1, -1, 0, 1);
+    }));
+    sheet.frustumCulled = false;
+    scene.add(sheet);
+    return scene;
+  }
+  const backdrop = picture(world.frame, ground.count);
+
+  // Resizing the canvas waits for the GPU. When motion gets slow, draw the
+  // house and water on one smaller grid and enlarge the finished picture.
+  // A count of zero copies it with the shader the opening view already used.
+  const motion = new T.WebGLRenderTarget(1, 1);
+  const present = picture(motion.texture, { value: 0 });
 
   // A world gives each zone it knows as [x, z], or { at: [x, z], heads: [[x, z, height]], reach }
   // for a row of sprinklers. Zones it leaves out wait beside the yard until someone puts them in.
@@ -402,9 +409,12 @@ export async function connectYard(renderer, world, { spots: saved, time = new Da
   }
   function applySize() {
     const { width, height, ratio } = size;
-    const w = Math.max(1, Math.round(width * ratio * detail));
-    const h = Math.max(1, Math.round(height * ratio * detail));
-    if (canvas.width !== w || canvas.height !== h) renderer.setSize(w, h, false);
+    const nativeWidth = Math.max(1, Math.round(width * ratio));
+    const nativeHeight = Math.max(1, Math.round(height * ratio));
+    if (canvas.width !== nativeWidth || canvas.height !== nativeHeight) renderer.setSize(nativeWidth, nativeHeight, false);
+    const w = Math.round(nativeWidth * detail);
+    const h = Math.round(nativeHeight * detail);
+    if (detail < 1) motion.setSize(w, h);
     world.resize(w, h);
     shared.pixels.value.set(w, h);
     camera.aspect = width / height;
@@ -488,7 +498,7 @@ export async function connectYard(renderer, world, { spots: saved, time = new Da
     if (moving) {
       // Only count consecutive motion frames. The pause before an input says
       // nothing about the GPU, but a very slow frame during a drag does.
-      if (wasMoving) slow = clamp(slow + (gapMs > 60 ? 3 : gapMs > 24 ? 1 : -0.5), 0, 12);
+      if (wasMoving) slow = clamp(slow + (gapMs > 42 ? 5 : gapMs > 20 ? 3 : -1), 0, 12);
       if (slow > 5) setDetail(0.6);
       settle = now;
     } else if (detail < 1 && now - settle > 160) setDetail(1);
@@ -507,12 +517,16 @@ export async function connectYard(renderer, world, { spots: saved, time = new Da
     }
     const busy = stepZones(dt, shared.time.value, gapMs / 1000);
 
-    renderer.setRenderTarget(null);
+    renderer.setRenderTarget(detail < 1 ? motion : null);
     renderer.autoClear = true;
     renderer.render(backdrop, flat);
     renderer.autoClear = false;
     renderer.render(overlay, camera);
     renderer.autoClear = true;
+    if (detail < 1) {
+      renderer.setRenderTarget(null);
+      renderer.render(present, flat);
+    }
     if (pinsMoved) {
       pinsMoved = false;
       onDraw();
