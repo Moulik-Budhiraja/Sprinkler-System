@@ -365,6 +365,7 @@ async function startYard() {
 
 // Phones drop the drawing of pages left in the background
 $("yard").addEventListener("webglcontextlost", () => {
+  if (state.arranging) setArranging(false);
   yard = null;
   document.body.classList.remove("has-yard");
   document.body.classList.add("no-yard");
@@ -413,7 +414,11 @@ function saveSpot(zone) {
 }
 
 for (const [zone, pin] of pins) {
+  // Letting go after a drag counts as a click, even if arranging ended meanwhile
+  let dragged = false;
+  pin.addEventListener("click", (event) => dragged && event.detail && event.stopImmediatePropagation(), { capture: true });
   pin.addEventListener("pointerdown", (event) => {
+    dragged = state.arranging;
     if (!state.arranging || !yard) return;
     event.preventDefault();
     pin.focus();
@@ -423,14 +428,14 @@ for (const [zone, pin] of pins) {
     const box = $("yard").getBoundingClientRect();
     const offset = { x: foot.x + box.left - event.clientX, y: foot.y + box.top - event.clientY };
     const move = ({ clientX, clientY }) => {
-      const point = yard.groundAt(clientX + offset.x, clientY + offset.y);
+      const point = yard?.groundAt(clientX + offset.x, clientY + offset.y);
       if (point) yard.moveSpot(zone, point.x, point.z);
     };
     const end = () => {
       pin.removeEventListener("pointermove", move);
       pin.removeEventListener("pointerup", end);
       pin.removeEventListener("pointercancel", end);
-      if (yard.spot(zone).join() !== before.join()) saveSpot(zone);
+      if (yard && yard.spot(zone).join() !== before.join()) saveSpot(zone);
     };
     pin.addEventListener("pointermove", move);
     pin.addEventListener("pointerup", end);
