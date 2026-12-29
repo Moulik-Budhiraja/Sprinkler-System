@@ -17,7 +17,7 @@
     <link rel="modulepreload" href="/scripts/yard/scene.js" />
     <link rel="modulepreload" href="<%= house || '/scripts/yard/sample.js' %>" />
     <% if (geometry) { %>
-      <link rel="preload" as="fetch" href="<%= geometry %>" crossorigin fetchpriority="low" />
+      <link rel="preload" as="fetch" href="<%= geometry %>" fetchpriority="low" />
     <% } %>
   </head>
   <body data-house="<%= house %>">

@@ -16,8 +16,12 @@ test("the page starts both parts of Three and the right yard in parallel", async
   const model = "/house/v2/house.js";
   for (const [house, geometry] of [["", ""], [model, ""], [model, "/house/v2/yard.gz"]]) {
     const page = ejs.render(template, { house, geometry });
-    const mesh = page.match(/rel="preload" as="fetch" href="([^"]*)" crossorigin/);
+    const mesh = page.match(/<link rel="preload" as="fetch" href="([^"]*)"[^>]*>/);
     assert.equal(mesh?.[1] ?? "", geometry);
+    if (geometry) {
+      assert.doesNotMatch(mesh[0], /\bcrossorigin\b/i, "WebKit must reuse the local mesh request");
+      assert.match(mesh[0], /fetchpriority="low"/);
+    }
     const urls = Array.from(page.matchAll(/rel="modulepreload" href="([^"]*)"/g), (match) => match[1]);
     const map = page.indexOf('type="importmap"');
     assert.ok(map >= 0 && map < page.indexOf('rel="modulepreload"'));
