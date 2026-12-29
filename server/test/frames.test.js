@@ -51,7 +51,7 @@ async function setup(t) {
     async load(hour) { stats.initial = hour; },
     frame: {},
     resize(w, h) { stats.worldSizes.push([w, h]); },
-    draw(camera, hour) { stats.draws++; stats.hour = hour; },
+    draw(camera, hour) { stats.draws++; stats.hour = hour; stats.camera = camera; },
   };
   let target;
   const renderer = {
@@ -187,4 +187,52 @@ test("two late frames lower detail, while a slow start and one missed frame keep
   advance(120);
   assert.deepEqual(stats.worldSizes.at(-1), [960, 600]);
   assert.deepEqual(stats.sizes, [[960, 600]]);
+});
+
+test("the whole yard fits on a tall phone and after rotating or opening a panel", async (t) => {
+  const { advance, canvas, stats, yard } = await setup(t);
+  function check(width, height, view, top, right, bottom, left) {
+    canvas.clientWidth = width;
+    canvas.clientHeight = height;
+    yard.setView(view);
+    yard.setInset({ top, right, bottom, left });
+    yard.resize();
+    advance(100);
+    const { bounds, house, ground } = yard.place;
+    for (const [box, low, high] of [[bounds, ground - 0.3, ground], [house, 0, house.y]]) {
+      for (const x of box.x) for (const y of [low, high]) for (const z of box.z) {
+        const point = new Vector3(x, y, z).project(stats.camera);
+        const u = (point.x + 1) * width / 2;
+        const v = (1 - point.y) * height / 2;
+        assert.ok(u >= left - 0.01 && u <= width - right + 0.01, `${view} clipped at x=${u}`);
+        assert.ok(v >= top - 0.01 && v <= height - bottom + 0.01, `${view} clipped at y=${v}`);
+      }
+    }
+  }
+  check(360, 900, "follow", 128, 10, 164, 10);
+  check(360, 900, "plan", 92, 10, 96, 10);
+  check(900, 360, "follow", 64, 364, 16, 20);
+  check(1366, 768, "plan", 104, 40, 132, 40);
+  check(390, 844, "follow", 92, 10, 425, 10);
+});
+
+test("rotating back from a tall screen restores the usual zoom range", async (t) => {
+  const { advance, canvas, stats, yard } = await setup(t);
+  function zoomOut() {
+    canvas.dispatchEvent(Object.assign(new Event("wheel"), { clientX: 480, clientY: 300, deltaY: 5000 }));
+    advance(10);
+    return stats.camera.position.clone();
+  }
+  const limit = zoomOut();
+  yard.setView("plan");
+  canvas.clientWidth = 320;
+  canvas.clientHeight = 960;
+  yard.resize();
+  advance(10);
+  yard.setView("follow");
+  canvas.clientWidth = 960;
+  canvas.clientHeight = 600;
+  yard.resize();
+  advance(10);
+  assert.ok(zoomOut().distanceTo(limit) < 0.001);
 });

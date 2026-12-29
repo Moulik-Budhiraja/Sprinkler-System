@@ -5,6 +5,7 @@ import { behind, HEADS, makeSpray, TURNING } from "./water.js";
 
 const ZONES = 8;
 const FOV = 24;
+const MAX_DISTANCE = 160;
 const HEAD = 0.34; // how far a head stands out of the grass, a little larger than life
 const HOME = { theta: 1.02, phi: 0.98 };
 const HOME_TALL = { theta: 0.3, phi: 0.62 };
@@ -135,7 +136,7 @@ export async function connectYard(renderer, world, { spots: saved, time = new Da
     minPolarAngle: 0.05,
     maxPolarAngle: 1.45,
     minDistance: 12,
-    maxDistance: 160,
+    maxDistance: MAX_DISTANCE,
   });
 
   const shared = {
@@ -315,7 +316,7 @@ export async function connectYard(renderer, world, { spots: saved, time = new Da
       target.add(at);
       at.setFromMatrixColumn(probe.matrixWorld, 1).multiplyScalar(middle.y * metres);
       target.add(at);
-      radius = clamp(radius * Math.max(span.x / width, span.y / height), orbit.minDistance, orbit.maxDistance);
+      radius = Math.max(orbit.minDistance, radius * Math.max(span.x / width, span.y / height));
     }
     return { target, theta, phi, radius };
   }
@@ -348,6 +349,8 @@ export async function connectYard(renderer, world, { spots: saved, time = new Da
   }
 
   function go(view, instant) {
+    // Allow the whole move, even if someone grabs the camera halfway through.
+    orbit.maxDistance = Math.max(orbit.maxDistance, view.radius);
     const from = new T.Spherical().setFromVector3(camera.position.clone().sub(orbit.target));
     let { theta } = view;
     while (theta - from.theta > Math.PI) theta -= 2 * Math.PI;
@@ -389,6 +392,8 @@ export async function connectYard(renderer, world, { spots: saved, time = new Da
     camera.lookAt(orbit.target);
     if (t === 1) {
       tween = null;
+      // A tall phone can need more room. Restore the normal limit when it fits.
+      orbit.maxDistance = Math.max(MAX_DISTANCE, to.radius);
       // Keep the controls in sync with the final camera position. Otherwise
       // their next update redraws the same house, even on the first view.
       orbit.update();
